@@ -69,7 +69,7 @@ export default function NotificationsBell({ className }: { className?: string })
         >
           <Bell className='size-[19px]' />
           {unread > 0 && (
-            <span className='absolute -right-0.5 -top-0.5 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[hsl(var(--primary))] px-1 text-[10.5px] font-semibold tabular-nums text-white'>
+            <span className='absolute -right-0.5 -top-0.5 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-main px-1 text-[10.5px] font-semibold leading-none tabular-nums text-main-foreground'>
               {unread > 99 ? '99+' : unread}
             </span>
           )}
@@ -120,7 +120,7 @@ function Item({ group, onNavigate }: { group: NotificationGroup; onNavigate: () 
   const Icon = group.type === 'like' ? Heart : group.type === 'remix' ? Shuffle : UserPlus;
 
   return (
-    <Link href={href} onClick={onNavigate} className={cn('flex items-center gap-3 px-4 py-3 hover:bg-foreground/[0.04]', group.unread && 'bg-[hsl(var(--primary)/0.06)]')}>
+    <Link href={href} onClick={onNavigate} className={cn('flex items-center gap-3 px-4 py-3 hover:bg-foreground/[0.04]', group.unread && 'bg-main-soft')}>
       <span className='relative shrink-0'>
         <UserAvatar username={first?.username ?? '?'} image={first?.image ?? null} className='size-9 text-sm' />
         <span

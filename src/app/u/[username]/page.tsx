@@ -128,7 +128,7 @@ export default async function ProfilePage({ params, searchParams }: { params: Pa
             <h1 className='flex flex-wrap items-center gap-2 text-[30px] font-semibold tracking-[-0.03em] sm:text-[34px]'>
               @{profile.username}
               {(profile.isTrusted || profile.isAdmin) && (
-                <span title={profile.isAdmin ? 'Vexilo team' : 'Trusted editor'} className='text-[hsl(var(--primary))]'>
+                <span title={profile.isAdmin ? 'Vexilo team' : 'Trusted editor'} className='text-main'>
                   <SealCheck weight='fill' className='size-6' />
                 </span>
               )}
