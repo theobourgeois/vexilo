@@ -4,6 +4,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { db } from '@/db';
+import { getContestNotices, markContestNoticesSeen, type ContestNotice } from '@/lib/contest-notifications';
 import { bannedUsers, flags, follows, notifications, postLikes, savedFlags, users, type NotificationType } from '@/db/schema';
 import { getServerAuthSession } from '@/lib/auth';
 import { allowAuthAttempt } from '@/lib/auth-rate-limit';
@@ -452,7 +453,7 @@ export type NotificationGroup = {
  * The signed-in person's recent notifications, grouped: likes by post ("ana and 4 others liked
  * X"), follows together, remixes one by one.
  */
-export async function getNotifications(): Promise<{ groups: NotificationGroup[]; unread: number } | null> {
+export async function getNotifications(): Promise<{ groups: NotificationGroup[]; contest: ContestNotice[]; unread: number } | null> {
   const session = await getServerAuthSession();
   if (!session?.user) return null;
   const rows = await db
@@ -504,32 +505,39 @@ export async function getNotifications(): Promise<{ groups: NotificationGroup[];
       unread: !row.readAt,
     });
   }
-  return { groups: [...groups.values()].slice(0, 40), unread };
+  const contest = await getContestNotices(session.user.id);
+  unread += contest.filter((notice) => notice.unread).length;
+  return { groups: [...groups.values()].slice(0, 40), contest, unread };
 }
 
 /** How many unread notifications the signed-in person has, for the bell. */
 export async function getUnreadNotificationCount(): Promise<number> {
   const session = await getServerAuthSession();
   if (!session?.user) return 0;
-  const [row] = rowsOf<{ n: number }>(
-    await db.execute<{ n: number }>(
+  const [result, contest] = await Promise.all([
+    db.execute<{ n: number }>(
       // Like getNotifications: only follows, and posts that are still up.
       sql`select count(*)::int as n from ${notifications} n
            where n.user_id = ${session.user.id} and n.read_at is null
              and (n.type = 'follow' or exists (
                select 1 from ${savedFlags} p where p.id = n.post_id and p.published_at is not null))`,
     ),
-  );
-  return Number(row?.n ?? 0);
+    getContestNotices(session.user.id, { unreadOnly: true }),
+  ]);
+  const [row] = rowsOf<{ n: number }>(result);
+  return Number(row?.n ?? 0) + contest.length;
 }
 
 export async function markNotificationsRead() {
   const session = await getServerAuthSession();
   if (!session?.user) return;
-  await db
-    .update(notifications)
-    .set({ readAt: new Date() })
-    .where(and(eq(notifications.userId, session.user.id), isNull(notifications.readAt)));
+  await Promise.all([
+    db
+      .update(notifications)
+      .set({ readAt: new Date() })
+      .where(and(eq(notifications.userId, session.user.id), isNull(notifications.readAt))),
+    markContestNoticesSeen(session.user.id),
+  ]);
 }
 
 // ───────────────────────── Feeds ─────────────────────────

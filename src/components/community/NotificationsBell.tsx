@@ -7,7 +7,10 @@ import React from 'react';
 import { getNotifications, getUnreadNotificationCount, markNotificationsRead, type NotificationGroup } from '@/actions/community';
 import FlagImage from '@/components/FlagImage';
 import { Bell, Heart, Loader2, Shuffle, UserPlus } from '@/components/icons';
+import { SvgLogo } from '@/components/svg-logo';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { formatContestDate } from '@/lib/contest';
+import type { ContestNotice } from '@/lib/contest-notifications';
 import { profilePath } from '@/lib/post-slug';
 import { cn } from '@/lib/utils';
 import UserAvatar from './UserAvatar';
@@ -24,7 +27,7 @@ const ago = (date: Date) => {
   return new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 };
 
-/** The bell in the header: likes, follows and remixes of your designs. */
+/** The bell in the header: likes, follows and remixes of your designs, and design contest news. */
 export default function NotificationsBell({ className }: { className?: string }) {
   const { data: session } = useSession();
   const queryClient = useQueryClient();
@@ -45,6 +48,18 @@ export default function NotificationsBell({ className }: { className?: string })
     enabled: signedIn && open,
     staleTime: 30_000,
   });
+
+  // People's notifications and contest news, in one list by date.
+  const items = React.useMemo(
+    () =>
+      data
+        ? [
+            ...data.groups.map((group) => ({ key: group.key, at: new Date(group.at), group, notice: null })),
+            ...data.contest.map((notice) => ({ key: notice.key, at: new Date(notice.at), group: null, notice })),
+          ].sort((a, b) => b.at.getTime() - a.at.getTime())
+        : [],
+    [data],
+  );
 
   if (!signedIn) return null;
 
@@ -84,15 +99,19 @@ export default function NotificationsBell({ className }: { className?: string })
             <div className='flex justify-center py-10 text-muted-foreground'>
               <Loader2 className='size-5 animate-spin' />
             </div>
-          ) : data.groups.length === 0 ? (
+          ) : items.length === 0 ? (
             <p className='px-6 py-10 text-center text-[13.5px] text-subtle'>
-              When people like, remix or follow you, it shows up here.
+              Likes, remixes, follows and design contest news show up here.
             </p>
           ) : (
             <ul className='divide-y divide-line'>
-              {data.groups.map((group) => (
-                <li key={group.key}>
-                  <Item group={group} onNavigate={() => onOpenChange(false)} />
+              {items.map((item) => (
+                <li key={item.key}>
+                  {item.group ? (
+                    <Item group={item.group} onNavigate={() => onOpenChange(false)} />
+                  ) : (
+                    <ContestItem notice={item.notice} onNavigate={() => onOpenChange(false)} />
+                  )}
                 </li>
               ))}
             </ul>
@@ -140,6 +159,52 @@ function Item({ group, onNavigate }: { group: NotificationGroup; onNavigate: () 
         <span className='ml-1.5 text-[12px] text-muted-foreground'>{ago(group.at)}</span>
       </span>
       {group.post && group.type !== 'follow' && <FlagImage src={group.post.image} alt='' maxHeight={28} fixed />}
+    </Link>
+  );
+}
+
+function ContestItem({ notice, onNavigate }: { notice: ContestNotice; onNavigate: () => void }) {
+  const { contest, winner } = notice;
+  const theme = <b className='font-medium'>{contest.theme}</b>;
+  return (
+    <Link
+      href={`/contest/${contest.slug}`}
+      onClick={onNavigate}
+      className={cn('flex items-center gap-3 px-4 py-3 hover:bg-foreground/[0.04]', notice.unread && 'bg-main-soft')}
+    >
+      <span className='flex size-9 shrink-0 items-center justify-center rounded-full border border-line bg-popover p-1.5'>
+        <SvgLogo />
+      </span>
+      <span className='min-w-0 flex-1 text-[13.5px] leading-snug'>
+        {notice.kind === 'open' && (
+          <>
+            The <b className='font-semibold'>{contest.title}</b> design contest is open: {theme}. Entries close{' '}
+            {formatContestDate(new Date(contest.votingStartsAt))}.
+          </>
+        )}
+        {notice.kind === 'voting' &&
+          (notice.entered ? (
+            <>
+              Voting is open in {theme}. Your entry is in, and voting runs until {formatContestDate(new Date(contest.endsAt))}.
+            </>
+          ) : (
+            <>
+              Voting is open in {theme}. Pick your favourites until {formatContestDate(new Date(contest.endsAt))}.
+            </>
+          ))}
+        {notice.kind === 'results' && winner && (
+          <>
+            <b className='font-semibold'>{winner.title}</b> won {theme}.
+          </>
+        )}
+        {notice.kind === 'won' && winner && (
+          <>
+            Your flag <b className='font-semibold'>{winner.title}</b> won {theme}.
+          </>
+        )}
+        <span className='ml-1.5 text-[12px] text-muted-foreground'>{ago(notice.at)}</span>
+      </span>
+      {winner && <FlagImage src={winner.image} alt='' maxHeight={28} fixed />}
     </Link>
   );
 }

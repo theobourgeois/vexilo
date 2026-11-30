@@ -160,6 +160,8 @@ export const users = createTable('user', {
   link: varchar('link', { length: 200 }).notNull().default(''),
   location: varchar('location', { length: 60 }).notNull().default(''),
   pinnedPostIds: uuid('pinned_post_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  // When they last opened the bell. Contest news isn't stored per person, so this is what marks it read.
+  notificationsSeenAt: timestamp('notifications_seen_at', { mode: 'date' }),
 }, (table) => [
   uniqueIndex('user_email_unique').on(sql`lower(${table.email})`),
   uniqueIndex('user_name_unique').on(sql`lower(${table.name})`),
