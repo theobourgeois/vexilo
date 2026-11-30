@@ -355,7 +355,7 @@ const profileSchema = z.object({
     .max(200)
     .refine((value) => value === '' || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(value), 'Links start with http:// or https://'),
   location: z.string().trim().max(60),
-  /** One of their posts, or a real flag, or neither. */
+  /** Any post that's up (theirs or someone else's), or a real flag, or neither. */
   profileFlag: z.union([z.object({ kind: z.literal('post'), id: uuid }), z.object({ kind: z.literal('flag'), id: uuid }), z.null()]),
   pinnedPostIds: z.array(uuid).max(PINNED_MAX),
 });
@@ -371,8 +371,8 @@ export async function updateProfile(input: ProfileInput) {
   const { bio, link, location, profileFlag } = parsed.data;
   const bioLine = bio.replace(/\s*\n\s*/g, ' ');
 
-  // Pinned and profile posts have to be their own, and up.
-  const wanted = [...new Set([...parsed.data.pinnedPostIds, ...(profileFlag?.kind === 'post' ? [profileFlag.id] : [])])];
+  // Pinned posts have to be their own and up; the profile post only has to be up.
+  const wanted = [...new Set(parsed.data.pinnedPostIds)];
   const own = wanted.length
     ? new Set(
         (
@@ -388,8 +388,13 @@ export async function updateProfile(input: ProfileInput) {
   let favoriteFlagId: string | null | undefined;
   let profilePostId: string | null = null;
   if (profileFlag?.kind === 'post') {
-    if (!own.has(profileFlag.id)) return fail('That post isn’t up any more.');
-    profilePostId = profileFlag.id;
+    const [post] = await db
+      .select({ id: savedFlags.id })
+      .from(savedFlags)
+      .where(and(eq(savedFlags.id, profileFlag.id), isNotNull(savedFlags.publishedAt)))
+      .limit(1);
+    if (!post) return fail('That post isn’t up any more.');
+    profilePostId = post.id;
   } else if (profileFlag?.kind === 'flag') {
     const [flag] = await db.select({ id: flags.id }).from(flags).where(and(eq(flags.id, profileFlag.id), inEncyclopedia)).limit(1);
     if (!flag) return fail('That flag doesn’t exist.');

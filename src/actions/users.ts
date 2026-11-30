@@ -2,17 +2,20 @@
 
 import { db } from "@/db";
 import { cacheDel } from "@/db/redis";
-import { flags, users } from "@/db/schema";
+import { flags, savedFlags, users } from "@/db/schema";
 import { deleteFileFromUrl, uploadFile } from "@/lib/storage/s3";
 import { getServerAuthSession } from "@/lib/auth";
 import { isStoredFileUrl, storedFileUrl } from "@/lib/storage/local-storage";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import { inEncyclopedia } from "@/lib/encyclopedia";
 import { getProfileFlag } from "@/lib/profile-flag";
 import { LEADERBOARD_CACHE_KEY } from "@/lib/cache-keys";
 import { usernameSchema } from "@/lib/username";
 import { isUsernameConflict, isUsernameTaken } from "@/lib/username-db";
 import sharp from "sharp";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Matches Next's default server action body limit; the client shrinks images first.
 const PROFILE_PICTURE_MAX_BYTES = 1024 * 1024;
@@ -107,6 +110,34 @@ export async function changeFavoriteFlag(flagId: string | null) {
     success: true,
     message: flagId ? "Favorite flag updated successfully." : "Favorite flag removed.",
   };
+}
+
+/** Makes a community post, anyone's, the signed-in person's profile flag; null clears it. */
+export async function changeProfilePost(postId: string | null) {
+  const session = await getServerAuthSession();
+  if (!session?.user) {
+    return { success: false as const, message: "You must be logged in to set a profile flag." };
+  }
+
+  if (postId) {
+    if (!UUID.test(postId)) return { success: false as const, message: "That post isn’t up any more." };
+    const [post] = await db
+      .select({ id: savedFlags.id })
+      .from(savedFlags)
+      .where(and(eq(savedFlags.id, postId), isNotNull(savedFlags.publishedAt)))
+      .limit(1);
+    if (!post) return { success: false as const, message: "That post isn’t up any more." };
+  }
+
+  // A post leaves their real favourite as it was, for when they switch back.
+  const [user] = await db
+    .update(users)
+    .set({ profilePostId: postId })
+    .where(eq(users.id, session.user.id))
+    .returning({ name: users.name });
+  if (user?.name) revalidatePath(`/u/${user.name}`, "layout");
+
+  return { success: true as const };
 }
 
 export async function changeProfilePicture(formData: FormData) {
