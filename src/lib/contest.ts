@@ -25,7 +25,10 @@ export const DEFAULT_RULES = [
 ];
 
 /** Artwork for a contest until it has a winning flag to show. The bottom band repeats the theme, so the site crops it off and share previews keep it. */
-export const CONTEST_ART: Record<string, string> = { 'hometown-flag-redesign': '/contests/hometown-flag-redesign.png' };
+export const CONTEST_ART: Record<string, string> = {
+  'hometown-flag-redesign': '/contests/hometown-flag-redesign.png',
+  'combine-two-country-flags': '/contests/combine-two-country-flags.png',
+};
 
 export function contestPhase(contest: ContestTiming, now = new Date()): ContestPhase {
   if (!contest.published) return 'draft';
