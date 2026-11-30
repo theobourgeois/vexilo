@@ -6,7 +6,7 @@ import React from 'react';
 import { toast } from 'sonner';
 import { loadPosts, updateProfile } from '@/actions/community';
 import FlagImage from '@/components/FlagImage';
-import { Check, Edit, Loader2, PushPin, Settings } from '@/components/icons';
+import { Check, Edit, Loader2, PushPin, Settings, UserCircle } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -29,7 +29,9 @@ export default function EditProfileButton({ profile }: { profile: Profile }) {
   const [posts, setPosts] = React.useState<PostCard[] | null>(null);
   const [busy, setBusy] = React.useState(false);
 
-  const realFavorite = profile.profileFlag?.kind === 'flag' ? profile.profileFlag : null;
+  // A real flag, or someone else's post, isn't in their own designs below, so it gets its own tile.
+  const current = profile.profileFlag;
+  const outsideChoice = current && (current.kind === 'flag' || (posts !== null && !posts.some((post) => post.id === current.id))) ? current : null;
 
   React.useEffect(() => {
     if (!open) return;
@@ -112,13 +114,20 @@ export default function EditProfileButton({ profile }: { profile: Profile }) {
           </div>
 
           <Field label='Profile flag' hint='Colours your banner'>
+            <p className='-mt-0.5 mb-1 text-[12px] text-muted-foreground'>
+              To use someone else’s design or a real flag, open it and press <UserCircle className='inline size-3.5 align-[-2px]' />.
+            </p>
             <div className='grid grid-cols-3 gap-2 sm:grid-cols-4'>
               <Choice selected={flag === null} onClick={() => setFlag(null)}>
                 <span className='text-[12px] text-muted-foreground'>None</span>
               </Choice>
-              {realFavorite && (
-                <Choice selected={flag?.kind === 'flag' && flag.id === realFavorite.id} onClick={() => setFlag({ kind: 'flag', id: realFavorite.id })} title={realFavorite.name}>
-                  <FlagImage src={realFavorite.image} alt={realFavorite.name} maxHeight={40} fixed />
+              {outsideChoice && (
+                <Choice
+                  selected={flag?.kind === outsideChoice.kind && flag.id === outsideChoice.id}
+                  onClick={() => setFlag({ kind: outsideChoice.kind, id: outsideChoice.id })}
+                  title={outsideChoice.name}
+                >
+                  <FlagImage src={outsideChoice.image} alt={outsideChoice.name} maxHeight={40} fixed />
                 </Choice>
               )}
               {posts === null ? (

@@ -12,6 +12,7 @@ import { LikeButton } from '@/components/community/LikeButton';
 import PostGrid from '@/components/community/PostGrid';
 import { PostGridSkeleton } from '@/components/community/PostCard';
 import PostViewTracker from '@/components/community/PostViewTracker';
+import ProfileFlagButton from '@/components/community/ProfileFlagButton';
 import ShareButton from '@/components/community/ShareButton';
 import UserAvatar from '@/components/community/UserAvatar';
 import FlagImage from '@/components/FlagImage';
@@ -134,6 +135,7 @@ export default async function PostPage({ params }: { params: Params }) {
                   </Link>
                 </Button>
                 <ShareButton path={post.path} title={post.name} />
+                <ProfileFlagButton postId={post.id} />
                 {post.isMine && (
                   <PostOwnerMenu
                     post={{ id: post.id, name: post.name, description: post.description, tags: post.tags }}
