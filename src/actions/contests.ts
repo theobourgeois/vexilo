@@ -453,6 +453,8 @@ export type StudioContest = {
   theme: string;
   votingStartsAt: Date;
   entry: { title: string; statement: string; design: StoredStudioDesign } | null;
+  /** One of the person's saved flags, picked on the contest page to start the entry from. */
+  start?: { savedId: string; name: string; design: StoredStudioDesign } | null;
 };
 
 /** The contest the flag maker is entering, with the caller's entry so they can keep editing it. */

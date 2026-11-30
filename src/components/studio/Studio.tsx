@@ -99,7 +99,8 @@ export default function Studio({
     () => new Set([...(emblems ?? []), ...(remix?.placements.map((p) => p.emblem) ?? [])].filter((e) => e.vector).map((e) => e.id)),
     [emblems, remix],
   );
-  const startName = saved?.name ?? contest?.entry?.title ?? (remix ? `${remix.name.replace(/^the /, '')} remix` : 'Untitled flag');
+  const startName =
+    saved?.name ?? contest?.start?.name ?? contest?.entry?.title ?? (remix ? `${remix.name.replace(/^the /, '')} remix` : 'Untitled flag');
   const studio = useStudio({ name: startName, design: newDesign() }, vectorEmblems);
   const [ready, setReady] = React.useState(false);
   const mobile = useIsMobile();
@@ -119,10 +120,11 @@ export default function Studio({
   const reset = studio.actions.reset;
   const restore = studio.actions.restore;
 
-  // What "start over" goes back to: the submitted entry, the remixed flag as first opened, or a blank flag.
+  // What "start over" goes back to: the saved flag picked for a contest, the submitted entry, the
+  // remixed flag as first opened, or a blank flag.
   const original = React.useRef<Promise<StudioDoc> | null>(null);
   const getOriginal = React.useCallback(() => {
-    const entry = saved?.design ?? contest?.entry?.design;
+    const entry = saved?.design ?? contest?.start?.design ?? contest?.entry?.design;
     original.current ??= (
       entry ? Promise.resolve(migrateDesign(entry)) : remix ? buildRemixDesign(remix).catch(() => newDesign()) : Promise.resolve(newDesign())
     ).then((design) => ({
@@ -159,9 +161,13 @@ export default function Studio({
           return;
         }
       }
-      const draft = loadDraft(key);
+      // A flag just picked on the contest page replaces the entry's draft. The address drops it, so
+      // reloading keeps the edits made since instead of picking the flag again.
+      const picked = Boolean(contest?.start);
+      const draft = picked ? null : loadDraft(key);
       const start = await getOriginal();
       if (!live) return;
+      if (picked) window.history.replaceState(null, '', `/create?contest=${encodeURIComponent(contest!.slug)}`);
       // A saved flag opens as it was saved, so only changes after that need saving.
       if (saved) setLastSaved(snapshot(start));
       if (draft && snapshot(draft) !== snapshot(start)) {

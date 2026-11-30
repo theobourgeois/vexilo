@@ -16,16 +16,30 @@ export default async function CreatePage({
   searchParams: Promise<{ remix?: string; remixPost?: string; contest?: string; flag?: string }>;
 }) {
   const { remix, remixPost, contest: contestSlug, flag } = await searchParams;
-  const contest = contestSlug ? await getStudioContest(contestSlug) : null;
-  // One of your saved flags, from My Flags. Someone else's (or a deleted one) opens a blank flag.
-  const saved = flag && !contest ? await getSavedFlagSource(flag) : null;
-  // Contest entries start from scratch (or the entry so far), never from a remix of a real flag.
-  // ?remix= is a real flag, ?remixPost= someone's post.
+  const [studioContest, ownFlag] = await Promise.all([
+    contestSlug ? getStudioContest(contestSlug) : null,
+    // One of your saved flags, from My Flags. Someone else's (or a deleted one) opens a blank flag.
+    flag ? getSavedFlagSource(flag) : null,
+  ]);
+  // With ?contest=, ?flag= is a saved flag picked on the contest page to start the entry from.
+  const contest = studioContest && {
+    ...studioContest,
+    start: ownFlag ? { savedId: ownFlag.id, name: ownFlag.name, design: ownFlag.design } : null,
+  };
+  const saved = contest ? null : ownFlag;
+  // Contest entries start from scratch, the entry so far or one of your own flags, never from a
+  // remix of a real flag. ?remix= is a real flag, ?remixPost= someone's post.
   const source =
     contest || saved ? null : remixPost ? await getPostRemixSource(remixPost) : remix ? await getRemixSource(remix) : null;
   return (
     <StudioRoute
-      identity={contest ? `contest-${contest.slug}` : saved ? `saved-${saved.id}` : (source?.id ?? 'new')}
+      identity={
+        contest
+          ? `contest-${contest.slug}${contest.start ? `-from-${contest.start.savedId}` : ''}`
+          : saved
+            ? `saved-${saved.id}`
+            : (source?.id ?? 'new')
+      }
       remix={source}
       contest={contest}
       saved={saved}
