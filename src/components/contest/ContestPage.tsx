@@ -13,6 +13,7 @@ import {
   toggleContestVote,
   withdrawContestEntry,
 } from '@/actions/contests';
+import { getMyFlags, type MyFlag } from '@/actions/my-flags';
 import { Calendar, Check, ChevronLeft, ChevronRight, Loader2 } from '@/components/icons';
 import FlagImage from '@/components/FlagImage';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -55,6 +56,7 @@ function Prompt({ view }: { view: ContestView }) {
   const { contest, myEntry } = view;
   const router = useRouter();
   const [rulesOpen, setRulesOpen] = React.useState(false);
+  const [pickOpen, setPickOpen] = React.useState(false);
   const [withdrawing, setWithdrawing] = React.useState(false);
   const open = contest.phase === 'open';
   const entered = open ? myEntry : null;
@@ -87,6 +89,15 @@ function Prompt({ view }: { view: ContestView }) {
         <button type='button' onClick={() => setRulesOpen(true)} className='cursor-pointer font-medium text-main hover:underline'>
           Rules
         </button>
+        {open && (
+          <button
+            type='button'
+            onClick={() => (view.signedIn ? setPickOpen(true) : openSignIn())}
+            className='cursor-pointer font-medium text-main hover:underline'
+          >
+            Use one of your flags
+          </button>
+        )}
         {entered ? (
           <button type='button' onClick={withdraw} disabled={withdrawing} className='inline-flex cursor-pointer items-center gap-1 hover:text-foreground'>
             {withdrawing && <Loader2 className='size-3.5 animate-spin' />}
@@ -151,7 +162,95 @@ function Prompt({ view }: { view: ContestView }) {
           )}
         </DialogContent>
       </Dialog>
+
+      {open && <PickFlagDialog open={pickOpen} onOpenChange={setPickOpen} contest={contest} replacing={Boolean(myEntry)} />}
     </section>
+  );
+}
+
+/** Start the entry from a flag already saved in My flags. */
+function PickFlagDialog({
+  open,
+  onOpenChange,
+  contest,
+  replacing,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  contest: Contest;
+  replacing: boolean;
+}) {
+  const [flags, setFlags] = React.useState<MyFlag[] | null>(null);
+  const [failed, setFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setFailed(false);
+    getMyFlags()
+      .then((result) => {
+        if (!live) return;
+        if (result) setFlags(result);
+        else setFailed(true);
+      })
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [open]);
+
+  // Flags uploaded as a picture have no design to open in the flag maker.
+  const usable = flags?.filter((flag) => flag.hasDesign) ?? [];
+  const pictures = (flags?.length ?? 0) - usable.length;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className='max-w-[620px] sm:max-w-[620px]'>
+        <DialogTitle>Use one of your flags</DialogTitle>
+        <DialogDescription>
+          It opens in the flag maker as your entry{replacing ? ', in place of the design you entered' : ''}. Nothing is entered until you
+          submit, and the flag in My flags stays as it is.
+        </DialogDescription>
+        {failed ? (
+          <p className='py-6 text-[14px] text-subtle'>Couldn’t load your flags. Try again.</p>
+        ) : flags === null ? (
+          <div className='grid h-40 place-items-center text-muted-foreground'>
+            <Loader2 className='size-5 animate-spin' />
+          </div>
+        ) : usable.length === 0 ? (
+          <p className='py-6 text-[14px] text-subtle'>
+            {pictures > 0
+              ? 'Your saved flags were all uploaded as pictures, so they can’t be opened in the flag maker. '
+              : 'You haven’t saved any flags yet. '}
+            Flags you save in the flag maker show up here.
+          </p>
+        ) : (
+          <>
+            <ul className='-mx-1 grid max-h-[60vh] grid-cols-2 gap-3 overflow-y-auto px-1 pb-1 sm:grid-cols-3'>
+              {usable.map((flag) => (
+                <li key={flag.id}>
+                  <Link
+                    href={`/create?contest=${encodeURIComponent(contest.slug)}&flag=${flag.id}`}
+                    className='group block rounded-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                  >
+                    <div className='flag-stage relative h-[112px] rounded-[12px] bg-stage px-4 py-4'>
+                      <FlagImage src={flag.image} alt={flag.name} maxHeight={80} area={120 * 80} />
+                    </div>
+                    <p className='mt-1.5 truncate text-[13px] font-medium group-hover:underline'>{flag.name}</p>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            {pictures > 0 && (
+              <p className='text-[12.5px] text-muted-foreground'>
+                {pictures === 1 ? 'One flag isn’t shown because it was' : `${pictures} flags aren’t shown because they were`} uploaded as a
+                picture and can’t be opened in the flag maker.
+              </p>
+            )}
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
