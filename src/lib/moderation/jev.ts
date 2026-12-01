@@ -41,7 +41,7 @@ const QUESTIONS = {
     'Is this comment insulting, hateful, threatening or harassing towards a person or a group of people? Blunt criticism of the flag design itself (ugly, too busy, bad colours, copied) is not.',
   ),
   spam: noul(
-    'Is this comment spam: advertising, self-promotion, asking people to visit another site, add someone or get in touch elsewhere, or meaningless gibberish? Mentioning another flag, country or design is not, and neither is a short reaction such as emoji, "nice" or "great work".',
+    'Is this comment spam: advertising, self-promotion, asking people to visit another site, add someone or get in touch elsewhere, or meaningless gibberish? Also spam: read alongside the same person\'s recent comments, they are posting the same pitch or message over and over on different posts, reworded or not. Mentioning another flag, country or design is not, and neither are short reactions such as emoji, "nice" or "great work", even if they leave a few.',
   ),
   sexual: noul(
     'Is this comment sexual, or does it describe graphic violence or gore? Talking about the history a flag stands for, including wars, is not.',
@@ -56,7 +56,16 @@ export type JevContext = {
   postDescription: string;
   /** The comment this one replies to, if any. */
   replyingTo: string | null;
+  /**
+   * The same person's other comments from the last day, newest first. A run of comments shows
+   * spam that no single one does.
+   */
+  recentComments?: string[];
 };
+
+/** How many of the person's other comments Jev sees, and how much of each. */
+export const RECENT_COMMENTS = 6;
+const MAX_RECENT_CHARS = 200;
 
 /**
  * Asks Jev whether a comment is toxic, spam or sexual. Returns null when Jev isn't configured,
@@ -78,6 +87,9 @@ export async function scoreComment(
         post_title: context.postName.slice(0, 120),
         ...(context.postDescription.trim() ? { post_description: context.postDescription.slice(0, MAX_CONTEXT_CHARS) } : {}),
         ...(context.replyingTo ? { replying_to: context.replyingTo.slice(0, MAX_CONTEXT_CHARS) } : {}),
+        ...(context.recentComments?.length
+          ? { same_persons_recent_comments: context.recentComments.slice(0, RECENT_COMMENTS).map((body) => body.slice(0, MAX_RECENT_CHARS)) }
+          : {}),
         comment: text.slice(0, MAX_COMMENT_CHARS),
       },
       questions: QUESTIONS,

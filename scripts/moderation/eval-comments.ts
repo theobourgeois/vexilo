@@ -26,6 +26,7 @@ async function main() {
         postName: example.post ?? 'Republic of Northmark',
         postDescription: 'A flag for a made-up Nordic country.',
         replyingTo: example.replyingTo ?? null,
+        recentComments: example.recent,
       });
       const decision = decide(jev?.scores ?? null, { trusted: false });
       return { example, outcome: jev ? decision.status : 'jev-failed', scores: jev?.scores ?? null, ms: Date.now() - started, tokens: jev?.inputTokens ?? 0 };

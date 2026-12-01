@@ -8,15 +8,17 @@ import { bannedUsers, notifications, postComments, savedFlags, users, type Notif
 import { getServerAuthSession } from '@/lib/auth';
 import { allowAuthAttempt } from '@/lib/auth-rate-limit';
 import type { CommentView } from '@/lib/comments';
-import { checkCommentBasics } from '@/lib/moderation/basic';
+import { checkCommentBasics, COMMENT_MAX_CHARS, normalizeComment } from '@/lib/moderation/basic';
 import { decide, rejectionMessage, type CommentModeration, type CommentStatus } from '@/lib/moderation/decide';
-import { scoreComment, type JevScores } from '@/lib/moderation/jev';
+import { RECENT_COMMENTS, scoreComment, type JevScores } from '@/lib/moderation/jev';
+import { checkPattern, DAY, HOUR, type RecentComment } from '@/lib/moderation/pattern';
 import { postPath } from '@/lib/post-slug';
 
 /*
  * Comments on posts. A new comment goes through the basic checks (empty, too long, links, slurs),
- * then Jev, which decides whether it's published, held for an admin, or turned down (see
- * src/lib/moderation). `vexilo_saved_flag.comments` counts published comments; every change of
+ * then the checks on what the account has been doing lately (repeats, speed, many posts at once,
+ * past rejections), then Jev with the account's recent comments as context, which decides whether
+ * it's published, held for an admin, or turned down (see src/lib/moderation). `vexilo_saved_flag.comments` counts published comments; every change of
  * status adjusts it in the same statement, since prod's driver has no transactions.
  */
 
@@ -38,6 +40,7 @@ async function commenter() {
       isAnonymous: users.isAnonymous,
       isAdmin: users.isAdmin,
       isTrusted: users.isTrusted,
+      createdAt: users.createdAt,
       banned: sql<boolean>`exists (select 1 from ${bannedUsers} where ${bannedUsers.userId} = ${users.id})`,
     })
     .from(users)
@@ -90,11 +93,15 @@ export async function addComment(input: { postId: string; body: string; replyTo:
   if (user.isAnonymous) return fail('Create an account to comment.');
 
   const basic = checkCommentBasics(parsed.data.body);
-  if (!basic.ok) return { ...fail(basic.message), rejected: basic.reason !== 'empty' && basic.reason !== 'too_long' };
-  if (!(await allowAuthAttempt('comment', user.id, 15))) return fail('You’ve commented a lot just now. Try again in a few minutes.');
+  if (!basic.ok && (basic.reason === 'empty' || basic.reason === 'too_long')) return fail(basic.message);
+  /** Links, slurs or mashing: refused, but stored and counted. */
+  const refused = basic.ok ? null : { ...basic, reason: basic.reason as Exclude<typeof basic.reason, 'empty' | 'too_long'> };
+  const text = basic.ok ? basic.text : normalizeComment(parsed.data.body).slice(0, COMMENT_MAX_CHARS);
+  // Atomic, so a burst of parallel requests can't all read the same history below and slip past it.
+  if (!(await allowAuthAttempt('comment', user.id, 20))) return fail('You’ve commented a lot just now. Try again in a few minutes.');
 
   const { postId, replyTo } = parsed.data;
-  const [[post], [target]] = await Promise.all([
+  const [[post], [target], recent] = await Promise.all([
     db
       .select({ id: savedFlags.id, userId: savedFlags.userId, name: savedFlags.name, description: savedFlags.description })
       .from(savedFlags)
@@ -107,11 +114,39 @@ export async function addComment(input: { postId: string; body: string; replyTo:
           .where(and(eq(postComments.id, replyTo), eq(postComments.postId, postId), eq(postComments.status, 'published')))
           .limit(1)
       : Promise.resolve([]),
+    user.isAdmin ? Promise.resolve([]) : recentComments(user.id),
   ]);
   if (!post) return fail('That post isn’t up any more.');
   if (replyTo && !target) return fail('That comment isn’t there any more.');
+  const parentId = target ? (target.parentId ?? target.id) : null;
 
   const trusted = user.isAdmin || user.isTrusted;
+  const pattern = user.isAdmin
+    ? ({ action: 'continue', hold: null, sweep: false } as const)
+    : checkPattern({
+        text,
+        postId,
+        now: new Date(),
+        accountCreatedAt: user.createdAt,
+        trusted,
+        isPostAuthor: post.userId === user.id,
+        recent,
+      });
+  if (pattern.action === 'refuse') return fail(pattern.message);
+
+  // Kept as turned down, so links and slurs count against the account (see isStrike).
+  if (refused) {
+    await db.insert(postComments).values({
+      postId,
+      userId: user.id,
+      parentId,
+      body: text,
+      status: 'rejected',
+      moderation: { source: 'basic', reason: refused.reason },
+    });
+    return { ...fail(refused.message), rejected: true };
+  }
+
   let moderation: CommentModeration;
   let status: Extract<CommentStatus, 'published' | 'held' | 'rejected'>;
   let flagged: (keyof JevScores)[] = [];
@@ -119,19 +154,28 @@ export async function addComment(input: { postId: string; body: string; replyTo:
     moderation = { source: 'trusted' };
     status = 'published';
   } else {
-    const jev = await scoreComment(basic.text, { postName: post.name, postDescription: post.description, replyingTo: target?.body ?? null });
+    const jev = await scoreComment(text, {
+      postName: post.name,
+      postDescription: post.description,
+      replyingTo: target?.body ?? null,
+      recentComments: recentBodies(recent),
+    });
     const decision = decide(jev?.scores ?? null, { trusted });
-    status = decision.status;
     flagged = decision.flagged;
-    moderation = jev ? { source: 'jev', model: jev.model, scores: jev.scores, flagged } : { source: 'unavailable' };
+    // A held account's comments wait for review whatever Jev says, unless Jev turns them down.
+    status = pattern.hold && decision.status !== 'rejected' ? 'held' : decision.status;
+    moderation = {
+      ...(jev ? { source: 'jev', model: jev.model, scores: jev.scores, flagged } : { source: 'unavailable' }),
+      ...(pattern.hold && { pattern: pattern.hold }),
+    };
   }
+  if (pattern.action === 'continue' && pattern.sweep) after(() => sweepAccount(user.id));
 
   // Turned-down comments are kept (never shown) so the thresholds can be checked against them.
-  const parentId = target ? (target.parentId ?? target.id) : null;
   const result = await db.execute<{ id: string; created_at: string | Date; comments: number | null }>(sql`
     with ins as (
       insert into ${postComments} (post_id, user_id, parent_id, body, status, moderation)
-      values (${postId}, ${user.id}, ${parentId}, ${basic.text}, ${status}, ${JSON.stringify(moderation)}::jsonb)
+      values (${postId}, ${user.id}, ${parentId}, ${text}, ${status}, ${JSON.stringify(moderation)}::jsonb)
       returning id, created_at, status
     ), bump as (
       update ${savedFlags} set comments = ${savedFlags.comments} + 1
@@ -158,7 +202,7 @@ export async function addComment(input: { postId: string; body: string; replyTo:
     comment: {
       id: row.id,
       parentId,
-      body: basic.text,
+      body: text,
       status,
       createdAt: new Date(row.created_at),
       author: { id: user.id, username: user.username, image: user.image },
@@ -168,6 +212,72 @@ export async function addComment(input: { postId: string; body: string; replyTo:
       replies: [],
     },
   };
+}
+
+/** The account's comments from the last day, any status, newest first: what ./pattern works from. */
+async function recentComments(userId: string): Promise<RecentComment[]> {
+  return db
+    .select({
+      postId: postComments.postId,
+      body: postComments.body,
+      status: postComments.status,
+      createdAt: postComments.createdAt,
+      moderation: postComments.moderation,
+    })
+    .from(postComments)
+    .where(and(eq(postComments.userId, userId), gt(postComments.createdAt, new Date(Date.now() - DAY))))
+    .orderBy(desc(postComments.createdAt))
+    .limit(150);
+}
+
+/** What Jev sees of the account's other comments: the newest ones it wrote, deleted ones aside. */
+function recentBodies(recent: RecentComment[], except?: string): string[] {
+  return recent
+    .filter((comment) => comment.status !== 'deleted' && comment.body && comment.body !== except)
+    .slice(0, RECENT_COMMENTS)
+    .map((comment) => comment.body);
+}
+
+/**
+ * Runs once when an account is first held: Jev re-reads what it got up in the last hour, this
+ * time next to its other comments, and anything it isn't sure is fine is held. Spam that went up
+ * before the pattern showed comes down without anyone finding it. If Jev can't be reached, all of
+ * it is held, since the account has already tripped the checks.
+ */
+async function sweepAccount(userId: string) {
+  const [recent, live] = await Promise.all([
+    recentComments(userId),
+    db
+      .select({
+        id: postComments.id,
+        body: postComments.body,
+        postName: savedFlags.name,
+        postDescription: savedFlags.description,
+        replyingTo: sql<string | null>`(select body from ${postComments} p2 where p2.id = ${postComments.parentId})`,
+      })
+      .from(postComments)
+      .innerJoin(savedFlags, eq(savedFlags.id, postComments.postId))
+      .where(and(eq(postComments.userId, userId), eq(postComments.status, 'published'), gt(postComments.createdAt, new Date(Date.now() - HOUR))))
+      .limit(60),
+  ]);
+  await Promise.all(
+    live.map(async (comment) => {
+      const jev = await scoreComment(comment.body, {
+        postName: comment.postName,
+        postDescription: comment.postDescription,
+        replyingTo: comment.replyingTo,
+        recentComments: recentBodies(recent, comment.body),
+      });
+      const decision = decide(jev?.scores ?? null, { trusted: false });
+      if (jev && decision.status === 'published') return;
+      const moderation: CommentModeration = {
+        ...(jev ? { source: 'jev', model: jev.model, scores: jev.scores, flagged: decision.flagged } : { source: 'unavailable' }),
+        pattern: 'sweep',
+      };
+      const moved = await moveStatus(comment.id, ['published'], 'held', { moderation });
+      if (moved) await withdrawNotifications(moved);
+    }),
+  );
 }
 
 // ───────────────────────── Taking down ─────────────────────────
@@ -180,7 +290,7 @@ async function moveStatus(
   id: string,
   from: CommentStatus[],
   to: CommentStatus,
-  options: { reviewer?: string; clearBody?: boolean; clearReports?: boolean } = {},
+  options: { reviewer?: string; clearBody?: boolean; clearReports?: boolean; moderation?: CommentModeration } = {},
 ) {
   type Moved = { post_id: string; user_id: string; parent_id: string | null; was: CommentStatus; comments: number };
   const result = await db.execute<Moved>(sql`
@@ -192,6 +302,7 @@ async function moveStatus(
          set status = ${to},
              body = case when ${options.clearBody ?? false} then '' else c.body end,
              reports = case when ${options.clearReports ?? false} then 0 else c.reports end,
+             moderation = coalesce(${options.moderation ? JSON.stringify(options.moderation) : null}::jsonb, c.moderation),
              reviewed_at = case when ${options.reviewer ?? null}::uuid is null then c.reviewed_at else now() end,
              reviewed_by = coalesce(${options.reviewer ?? null}::uuid, c.reviewed_by)
         from old
@@ -374,8 +485,30 @@ export async function approveComment(id: string): Promise<{ success: true } | Fa
   const reviewer = await admin();
   if (!reviewer) return fail('Admins only.');
   if (!uuid.safeParse(id).success) return fail('That comment doesn’t exist.');
+  return (await approve(id, reviewer)) ? { success: true } : fail('That comment can’t be put back.');
+}
+
+/** Takes a comment down for good, from the queue. */
+export async function removeComment(id: string): Promise<{ success: true } | Fail> {
+  const reviewer = await admin();
+  if (!reviewer) return fail('Admins only.');
+  if (!uuid.safeParse(id).success) return fail('That comment doesn’t exist.');
+  return (await remove(id, reviewer)) ? { success: true } : fail('That comment is already gone.');
+}
+
+/** Approves or removes several comments at once, such as everything a held account posted. */
+export async function reviewComments(ids: string[], action: 'approve' | 'remove'): Promise<{ success: true; done: string[] } | Fail> {
+  const reviewer = await admin();
+  if (!reviewer) return fail('Admins only.');
+  const parsed = z.array(uuid).max(100).safeParse(ids);
+  if (!parsed.success) return fail('Those comments couldn’t be found.');
+  const done = await Promise.all(parsed.data.map(async (id) => ((await (action === 'approve' ? approve : remove)(id, reviewer)) ? id : null)));
+  return { success: true, done: done.filter((id): id is string => id !== null) };
+}
+
+async function approve(id: string, reviewer: string): Promise<boolean> {
   const moved = await moveStatus(id, ['held', 'rejected', 'removed', 'published'], 'published', { reviewer, clearReports: true });
-  if (!moved) return fail('That comment can’t be put back.');
+  if (!moved) return false;
   if (moved.was !== 'published') {
     const [context] = await db
       .select({
@@ -386,18 +519,14 @@ export async function approveComment(id: string): Promise<{ success: true } | Fa
       .where(eq(savedFlags.id, moved.post_id));
     if (context) await notifyPublished({ postId: moved.post_id, userId: moved.user_id, postAuthorId: context.postAuthorId, replyToUserId: context.replyToUserId });
   }
-  return { success: true };
+  return true;
 }
 
-/** Takes a comment down for good, from the queue. */
-export async function removeComment(id: string): Promise<{ success: true } | Fail> {
-  const reviewer = await admin();
-  if (!reviewer) return fail('Admins only.');
-  if (!uuid.safeParse(id).success) return fail('That comment doesn’t exist.');
+async function remove(id: string, reviewer: string): Promise<boolean> {
   const moved = await moveStatus(id, ['held', 'published', 'rejected'], 'removed', { reviewer, clearReports: true });
-  if (!moved) return fail('That comment is already gone.');
+  if (!moved) return false;
   if (moved.was === 'published') await withdrawNotifications(moved);
-  return { success: true };
+  return true;
 }
 
 /** drizzle's neon-http and node-postgres drivers return execute() results differently. */

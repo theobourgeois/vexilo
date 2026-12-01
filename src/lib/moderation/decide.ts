@@ -1,4 +1,6 @@
+import type { BasicRejection } from './basic';
 import type { JevScores } from './jev';
+import type { HoldReason } from './pattern';
 
 /*
  * What happens to a comment given Jev's scores. Pure, so it's tested without the network.
@@ -17,12 +19,21 @@ export const PUBLISH_BELOW = 0.3;
 export type CommentStatus = 'published' | 'held' | 'rejected' | 'removed' | 'deleted';
 
 /** Stored on each comment, so thresholds can be re-tuned later from real scores. */
-export type CommentModeration =
+export type CommentModeration = (
   | { source: 'jev'; model: string; scores: JevScores; flagged: (keyof JevScores)[] }
   /** Jev wasn't configured, timed out or failed. */
   | { source: 'unavailable' }
   /** A trusted creator or admin; nothing was asked. */
-  | { source: 'trusted' };
+  | { source: 'trusted' }
+  /** Turned down by the checks in ./basic before Jev saw it. */
+  | { source: 'basic'; reason: Exclude<BasicRejection, 'empty' | 'too_long'> }
+) & {
+  /**
+   * Held because of what the account has been doing (./pattern), not this comment alone.
+   * `sweep`: it was already up and was re-checked when the account was held.
+   */
+  pattern?: HoldReason | 'sweep';
+};
 
 export type Decision = { status: 'published' | 'held' | 'rejected'; flagged: (keyof JevScores)[] };
 

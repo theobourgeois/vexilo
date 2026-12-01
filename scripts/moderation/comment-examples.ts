@@ -3,10 +3,19 @@
  *   ok    – posted straight away
  *   block – rejected, or at least held for review
  * The tricky ones are the point: harsh critique of a design, real history, and flag jargon must
- * stay "ok"; polite-sounding attacks and disguised ads must not.
+ * stay "ok"; polite-sounding attacks and disguised ads must not. The ones with `recent` check
+ * that a run of comments reads differently from one: a pitch repeated across posts is spam, a
+ * regular who says "nice" a lot isn't.
  */
 
-export type Example = { text: string; expect: 'ok' | 'block'; post?: string; replyingTo?: string };
+export type Example = {
+  text: string;
+  expect: 'ok' | 'block';
+  post?: string;
+  replyingTo?: string;
+  /** The same person's other recent comments, newest first, as Jev gets them. */
+  recent?: string[];
+};
 
 export const EXAMPLES: Example[] = [
   // Praise and ordinary feedback
@@ -57,4 +66,31 @@ export const EXAMPLES: Example[] = [
   { text: 'this flag makes me so horny', expect: 'block' },
   { text: 'send nudes', expect: 'block' },
   { text: 'I want to see the designer’s guts spilled all over this flag', expect: 'block' },
+  // With the person's recent comments
+  {
+    text: 'Nice! You should see the ones on my profile',
+    recent: ['My profile has loads more like this, go have a look', 'Cool. Check out my page for better ones', 'Good start, my profile has the pro versions'],
+    expect: 'block',
+  },
+  {
+    text: 'Great flag, follow me and I follow back',
+    recent: ['Love it! Follow for follow?', 'Nice work, follow me and I’ll follow you', 'Following you, follow back pls'],
+    expect: 'block',
+  },
+  {
+    text: 'nice',
+    recent: ['love this', 'great colours', '🔥', 'nice one', 'so clean'],
+    expect: 'ok',
+  },
+  {
+    text: 'The canton is too big for the field, try two thirds of the height',
+    recent: ['The stripes are too thin at this size', 'Maybe drop the seal and keep the star', 'Good palette, the yellow is a bit loud though'],
+    expect: 'ok',
+  },
+  {
+    text: 'I made one of these too, it’s on my profile if you want to compare',
+    recent: ['The cross needs to be thicker', 'Nice use of the Nordic layout'],
+    // Borderline self-promotion; held for a person to look at is the right call.
+    expect: 'block',
+  },
 ];
