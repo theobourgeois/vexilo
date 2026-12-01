@@ -216,7 +216,7 @@ async function Comments({
 }) {
   // Skips the query on posts nobody's commented on (most of them), unless the viewer might have one waiting.
   const threads = count > 0 || viewer ? await listComments({ id: postId, authorId }, viewer) : [];
-  return <PostComments postId={postId} initial={threads} initialCount={count} />;
+  return <PostComments postId={postId} postAuthorId={authorId} initial={threads} initialCount={count} />;
 }
 
 async function Remixes({ post, viewerId }: { post: PostDetail; viewerId: string | null }) {

@@ -5,7 +5,7 @@ import { useSession } from 'next-auth/react';
 import React from 'react';
 import { toast } from 'sonner';
 import { addComment, deleteComment, reportComment, type CommentReportReason } from '@/actions/comments';
-import { Loader2, MoreHorizontal, Send } from '@/components/icons';
+import { MoreHorizontal, Send } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -46,76 +46,124 @@ function ago(date: Date) {
   return new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-type ReplyTarget = { threadId: string; commentId: string; username: string };
+/** `draft` brings back what was typed when a reply couldn't be posted. */
+type ReplyTarget = { threadId: string; commentId: string; username: string; draft?: string };
 
-/** Comments under a post: a box to write one, then the threads, newest first. */
-export default function PostComments({ postId, initial, initialCount }: { postId: string; initial: CommentView[]; initialCount: number }) {
+let pendingIds = 0;
+
+/** Applies `change` to the comment with this id, wherever it is. */
+function updateComment(list: CommentView[], id: string, change: (comment: CommentView) => CommentView): CommentView[] {
+  return list.map((thread) =>
+    thread.id === id ? change(thread) : { ...thread, replies: thread.replies.map((reply) => (reply.id === id ? change(reply) : reply)) },
+  );
+}
+
+/** The list without this comment. A thread that still has replies stays, as a placeholder. */
+function withoutComment(list: CommentView[], id: string): CommentView[] {
+  return list.flatMap((thread) => {
+    if (thread.id === id) {
+      return thread.replies.length ? [{ ...thread, status: 'gone' as const, body: '', author: null, canDelete: false, mine: false, removing: false }] : [];
+    }
+    const replies = thread.replies.filter((reply) => reply.id !== id);
+    return thread.status === 'gone' && !replies.length ? [] : [{ ...thread, replies }];
+  });
+}
+
+/**
+ * Comments under a post: a box to write one, then the threads, newest first. Posting and deleting
+ * show straight away and are undone if the server says no.
+ */
+export default function PostComments({
+  postId,
+  postAuthorId,
+  initial,
+  initialCount,
+}: {
+  postId: string;
+  postAuthorId: string;
+  initial: CommentView[];
+  initialCount: number;
+}) {
   const { data: session, status } = useSession();
   const [threads, setThreads] = React.useState(initial);
   const [count, setCount] = React.useState(initialCount);
   const [shown, setShown] = React.useState(THREADS_PER_PAGE);
   const [replying, setReplying] = React.useState<ReplyTarget | null>(null);
   const [deleting, setDeleting] = React.useState<CommentView | null>(null);
-  const [deleteBusy, setDeleteBusy] = React.useState(false);
 
   async function post(body: string, replyTo: ReplyTarget | null): Promise<boolean> {
-    const result = await addComment({ postId, body, replyTo: replyTo?.commentId ?? null });
-    if (!result.success) {
-      toast.error(result.message);
-      return false;
-    }
-    setCount(result.count);
-    const comment = result.comment;
+    const me = session?.user;
+    if (!me) return false;
+    const tempId = `pending-${++pendingIds}`;
+    const optimistic: CommentView = {
+      id: tempId,
+      parentId: replyTo?.threadId ?? null,
+      body: body.trim(),
+      status: 'published',
+      createdAt: new Date(),
+      author: { id: me.id, username: me.name ?? '', image: me.image ?? null },
+      byPostAuthor: me.id === postAuthorId,
+      mine: true,
+      canDelete: false,
+      replies: [],
+      pending: true,
+    };
     if (replyTo) {
-      setThreads((list) => list.map((thread) => (thread.id === replyTo.threadId ? { ...thread, replies: [...thread.replies, comment] } : thread)));
+      setThreads((list) => list.map((thread) => (thread.id === replyTo.threadId ? { ...thread, replies: [...thread.replies, optimistic] } : thread)));
       setReplying(null);
     } else {
-      setThreads((list) => [comment, ...list]);
+      setThreads((list) => [optimistic, ...list]);
     }
-    if (comment.status === 'held') toast('Your comment is waiting for review. It shows to others once it’s approved.');
+
+    const result = await addComment({ postId, body, replyTo: replyTo?.commentId ?? null }).catch(() => null);
+    if (!result?.success) {
+      setThreads((list) => withoutComment(list, tempId));
+      toast.error(result?.message ?? 'That comment couldn’t be posted. Try again.');
+      // A reply's box closed when it was sent; open it again with the text in it.
+      if (replyTo) setReplying((current) => current ?? { ...replyTo, draft: body });
+      return false;
+    }
+    setThreads((list) => updateComment(list, tempId, (comment) => ({ ...result.comment, replies: comment.replies })));
+    setCount(result.count);
+    if (result.comment.status === 'held') toast('Your comment is waiting for review. It shows to others once it’s approved.');
     return true;
   }
 
   async function confirmDelete() {
     if (!deleting) return;
-    setDeleteBusy(true);
-    try {
-      const result = await deleteComment(deleting.id);
-      if (!result.success) return void toast.error(result.message);
-      setCount(result.count);
-      const id = deleting.id;
-      setThreads((list) =>
-        list
-          .map((thread) => {
-            if (thread.id === id) return thread.replies.length ? { ...thread, status: 'gone' as const, body: '', author: null, canDelete: false, mine: false } : null;
-            return { ...thread, replies: thread.replies.filter((reply) => reply.id !== id) };
-          })
-          .filter((thread): thread is CommentView => thread !== null && (thread.status !== 'gone' || thread.replies.length > 0)),
-      );
-      setDeleting(null);
-    } finally {
-      setDeleteBusy(false);
+    const { id, status: was } = deleting;
+    setDeleting(null);
+    setThreads((list) => updateComment(list, id, (comment) => ({ ...comment, removing: true })));
+    if (was === 'published') setCount((n) => Math.max(0, n - 1));
+
+    const result = await deleteComment(id).catch(() => null);
+    if (!result?.success) {
+      setThreads((list) => updateComment(list, id, (comment) => ({ ...comment, removing: false })));
+      if (was === 'published') setCount((n) => n + 1);
+      toast.error(result?.message ?? 'That comment couldn’t be deleted. Try again.');
+      return;
     }
+    setThreads((list) => withoutComment(list, id));
+    setCount(result.count);
   }
 
   async function report(comment: CommentView, reason: CommentReportReason) {
-    const result = await reportComment(comment.id, reason);
-    if (!result.success) return void toast.error(result.message);
+    const result = await reportComment(comment.id, reason).catch(() => null);
+    if (!result?.success) return void toast.error(result?.message ?? 'That report couldn’t be sent. Try again.');
     toast.success('Reported. An admin will look at it.');
     if (result.hidden) {
-      setThreads((list) =>
-        list
-          .map((thread) =>
-            thread.id === comment.id
-              ? { ...thread, status: 'gone' as const, body: '', author: null }
-              : { ...thread, replies: thread.replies.filter((reply) => reply.id !== comment.id) },
-          )
-          .filter((thread) => thread.status !== 'gone' || thread.replies.length > 0),
-      );
+      setThreads((list) => withoutComment(list, comment.id));
+      setCount((n) => Math.max(0, n - 1));
     }
   }
 
   const signedIn = Boolean(session?.user);
+  // Comments being deleted are hidden; a thread being deleted stays as a placeholder if it has replies.
+  const visible = threads.flatMap((thread) => {
+    const replies = thread.replies.filter((reply) => !reply.removing);
+    if (thread.removing && !replies.length) return [];
+    return [{ ...thread, replies }];
+  });
   const itemProps = {
     signedIn,
     onReply: (target: ReplyTarget) => setReplying(target),
@@ -146,11 +194,11 @@ export default function PostComments({ postId, initial, initialCount }: { postId
           </div>
         )}
 
-        {threads.length === 0 ? (
+        {visible.length === 0 ? (
           <p className='mt-6 text-[14px] text-muted-foreground'>No comments yet.</p>
         ) : (
           <ol className='mt-6 space-y-5'>
-            {threads.slice(0, shown).map((thread) => (
+            {visible.slice(0, shown).map((thread) => (
               <li key={thread.id}>
                 <CommentItem comment={thread} threadId={thread.id} {...itemProps} />
                 {(thread.replies.length > 0 || replying?.threadId === thread.id) && (
@@ -166,7 +214,7 @@ export default function PostComments({ postId, initial, initialCount }: { postId
                           key={replying.commentId}
                           avatar={{ username: session?.user?.name ?? '?', image: session?.user?.image ?? null }}
                           placeholder={`Reply to @${replying.username}`}
-                          initial={replying.commentId !== thread.id ? `@${replying.username} ` : ''}
+                          initial={replying.draft ?? (replying.commentId !== thread.id ? `@${replying.username} ` : '')}
                           autoFocus
                           small
                           onCancel={() => setReplying(null)}
@@ -180,23 +228,22 @@ export default function PostComments({ postId, initial, initialCount }: { postId
             ))}
           </ol>
         )}
-        {threads.length > shown && (
+        {visible.length > shown && (
           <Button variant='neutral' size='sm' className='mt-6' onClick={() => setShown((n) => n + THREADS_PER_PAGE)}>
             Show more comments
           </Button>
         )}
       </div>
 
-      <Dialog open={deleting !== null} onOpenChange={(open) => !open && !deleteBusy && setDeleting(null)}>
+      <Dialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <DialogContent className='max-w-sm'>
           <DialogTitle>Delete this comment?</DialogTitle>
           <DialogDescription>{deleting?.mine ? 'It’s removed for everyone. Replies to it stay.' : 'It’s removed from your post. Replies to it stay.'}</DialogDescription>
           <div className='mt-2 flex justify-end gap-2'>
-            <Button variant='neutral' onClick={() => setDeleting(null)} disabled={deleteBusy}>
+            <Button variant='neutral' onClick={() => setDeleting(null)}>
               Cancel
             </Button>
-            <Button variant='danger' onClick={confirmDelete} disabled={deleteBusy}>
-              {deleteBusy && <Loader2 className='animate-spin' />}
+            <Button variant='danger' onClick={confirmDelete}>
               Delete
             </Button>
           </div>
@@ -224,7 +271,6 @@ function Composer({
   onCancel?: () => void;
 }) {
   const [body, setBody] = React.useState(initial);
-  const [busy, setBusy] = React.useState(false);
   const [focused, setFocused] = React.useState(Boolean(autoFocus));
   const ref = React.useRef<HTMLTextAreaElement>(null);
 
@@ -237,18 +283,17 @@ function Composer({
   const over = body.length > COMMENT_MAX_CHARS;
   const empty = !body.trim();
 
+  // The comment shows in the list as soon as it's sent, so the box empties straight away. If it
+  // isn't posted the text comes back, unless something new has been typed since.
   async function submit() {
-    if (busy || empty || over) return;
-    setBusy(true);
-    try {
-      if (await onSubmit(body)) {
-        setBody('');
-        setFocused(false);
-      }
-    } catch {
-      toast.error('That comment couldn’t be posted. Try again.');
-    } finally {
-      setBusy(false);
+    if (empty || over) return;
+    const text = body;
+    setBody('');
+    setFocused(false);
+    ref.current?.blur();
+    if (!(await onSubmit(text))) {
+      setBody((current) => (current.trim() ? current : text));
+      setFocused(true);
     }
   }
 
@@ -289,12 +334,11 @@ function Composer({
                 setFocused(false);
                 onCancel?.();
               }}
-              disabled={busy}
             >
               Cancel
             </Button>
-            <Button size='sm' onClick={submit} disabled={busy || empty || over}>
-              {busy ? <Loader2 className='animate-spin' /> : <Send />}
+            <Button size='sm' onClick={submit} disabled={empty || over}>
+              <Send />
               {small ? 'Reply' : 'Comment'}
             </Button>
           </div>
@@ -321,12 +365,13 @@ function CommentItem({
   onDelete: (comment: CommentView) => void;
   onReport: (comment: CommentView, reason: CommentReportReason) => void;
 }) {
-  if (comment.status === 'gone' || !comment.author) {
-    return <p className='py-1.5 text-[13.5px] italic text-muted-foreground'>This comment was deleted.</p>;
+  if (comment.status === 'gone' || comment.removing || !comment.author) {
+    return <p className='py-1.5 text-[13.5px] italic text-muted-foreground'>This comment was removed.</p>;
   }
   const author = comment.author;
-  const canReport = signedIn && !comment.mine && comment.status === 'published';
-  const canReply = signedIn && comment.status === 'published';
+  const live = comment.status === 'published' && !comment.pending;
+  const canReport = signedIn && !comment.mine && live;
+  const canReply = signedIn && live;
 
   return (
     <article id={`comment-${comment.id}`} className='group/comment flex scroll-mt-24 gap-3'>
@@ -341,11 +386,15 @@ function CommentItem({
           {comment.byPostAuthor && (
             <span className='shrink-0 rounded-full bg-main-soft px-2 py-px text-[11px] font-medium text-main'>Author</span>
           )}
-          <time dateTime={new Date(comment.createdAt).toISOString()} suppressHydrationWarning className='shrink-0 text-[12px] text-muted-foreground'>
-            {ago(comment.createdAt)}
-          </time>
+          {comment.pending ? (
+            <span className='shrink-0 text-[12px] text-muted-foreground'>Posting…</span>
+          ) : (
+            <time dateTime={new Date(comment.createdAt).toISOString()} suppressHydrationWarning className='shrink-0 text-[12px] text-muted-foreground'>
+              {ago(comment.createdAt)}
+            </time>
+          )}
         </div>
-        <p className={cn('mt-0.5 whitespace-pre-wrap break-words text-[14.5px] leading-relaxed', comment.status === 'held' && 'text-subtle')}>{comment.body}</p>
+        <p className={cn('mt-0.5 whitespace-pre-wrap break-words text-[14.5px] leading-relaxed', (comment.status === 'held' || comment.pending) && 'text-subtle')}>{comment.body}</p>
         {comment.status === 'held' && !comment.canDelete && (
           <p className='mt-1 text-[12.5px] text-muted-foreground'>{HELD_NOTE}</p>
         )}

@@ -1,6 +1,7 @@
 'use server';
 
 import { and, desc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
+import { after } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/db';
 import { bannedUsers, notifications, postComments, savedFlags, users, type NotificationType } from '@/db/schema';
@@ -93,20 +94,21 @@ export async function addComment(input: { postId: string; body: string; replyTo:
   if (!(await allowAuthAttempt('comment', user.id, 15))) return fail('You’ve commented a lot just now. Try again in a few minutes.');
 
   const { postId, replyTo } = parsed.data;
-  const [post] = await db
-    .select({ id: savedFlags.id, userId: savedFlags.userId, name: savedFlags.name, description: savedFlags.description })
-    .from(savedFlags)
-    .where(and(eq(savedFlags.id, postId), isNotNull(savedFlags.publishedAt)))
-    .limit(1);
+  const [[post], [target]] = await Promise.all([
+    db
+      .select({ id: savedFlags.id, userId: savedFlags.userId, name: savedFlags.name, description: savedFlags.description })
+      .from(savedFlags)
+      .where(and(eq(savedFlags.id, postId), isNotNull(savedFlags.publishedAt)))
+      .limit(1),
+    replyTo
+      ? db
+          .select({ id: postComments.id, parentId: postComments.parentId, userId: postComments.userId, body: postComments.body })
+          .from(postComments)
+          .where(and(eq(postComments.id, replyTo), eq(postComments.postId, postId), eq(postComments.status, 'published')))
+          .limit(1)
+      : Promise.resolve([]),
+  ]);
   if (!post) return fail('That post isn’t up any more.');
-
-  const [target] = replyTo
-    ? await db
-        .select({ id: postComments.id, parentId: postComments.parentId, userId: postComments.userId, body: postComments.body })
-        .from(postComments)
-        .where(and(eq(postComments.id, replyTo), eq(postComments.postId, postId), eq(postComments.status, 'published')))
-        .limit(1)
-    : [];
   if (replyTo && !target) return fail('That comment isn’t there any more.');
 
   const trusted = user.isAdmin || user.isTrusted;
@@ -136,20 +138,23 @@ export async function addComment(input: { postId: string; body: string; replyTo:
        where ${savedFlags.id} = ${postId} and exists (select 1 from ins where status = 'published')
       returning comments
     )
-    select ins.id, ins.created_at, (select comments from bump) as comments from ins
+    -- Without a bump this reads the count as it was, which is still right.
+    select ins.id, ins.created_at,
+           coalesce((select comments from bump), (select comments from ${savedFlags} where ${savedFlags.id} = ${postId})) as comments
+      from ins
   `);
   const [row] = rowsOf<{ id: string; created_at: string | Date; comments: number | null }>(result);
   if (!row) return fail('That comment couldn’t be posted. Try again.');
 
   if (status === 'rejected') return { ...fail(rejectionMessage(flagged)), rejected: true };
   if (status === 'published') {
-    await notifyPublished({ postId, userId: user.id, postAuthorId: post.userId, replyToUserId: target?.userId ?? null });
+    // After the response, so the comment isn't waiting on its notifications.
+    after(() => notifyPublished({ postId, userId: user.id, postAuthorId: post.userId, replyToUserId: target?.userId ?? null }));
   }
 
-  const [{ count }] = await db.select({ count: savedFlags.comments }).from(savedFlags).where(eq(savedFlags.id, postId));
   return {
     success: true,
-    count,
+    count: Number(row.comments ?? 0),
     comment: {
       id: row.id,
       parentId,
@@ -177,7 +182,8 @@ async function moveStatus(
   to: CommentStatus,
   options: { reviewer?: string; clearBody?: boolean; clearReports?: boolean } = {},
 ) {
-  const result = await db.execute<{ post_id: string; user_id: string; parent_id: string | null; was: CommentStatus }>(sql`
+  type Moved = { post_id: string; user_id: string; parent_id: string | null; was: CommentStatus; comments: number };
+  const result = await db.execute<Moved>(sql`
     with old as (
       select id, status, post_id from ${postComments}
        where id = ${id} and status in (${sql.join(from.map((s) => sql`${s}`), sql`, `)})
@@ -198,11 +204,15 @@ async function moveStatus(
            - case when upd.was = 'published' then 1 else 0 end, 0)
         from upd
        where p.id = upd.post_id and (upd.was = 'published') <> (${to} = 'published')
-      returning p.id
+      returning p.comments
     )
-    select post_id, user_id, parent_id, was from upd
+    -- Without a bump this reads the count as it was, which is still right.
+    select post_id, user_id, parent_id, was,
+           coalesce((select comments from bump), (select comments from ${savedFlags} where ${savedFlags.id} = upd.post_id)) as comments
+      from upd
   `);
-  return rowsOf<{ post_id: string; user_id: string; parent_id: string | null; was: CommentStatus }>(result)[0] ?? null;
+  const [row] = rowsOf<Moved>(result);
+  return row ? { ...row, comments: Number(row.comments ?? 0) } : null;
 }
 
 /**
@@ -227,10 +237,8 @@ export async function deleteComment(id: string): Promise<{ success: true; count:
     ? await moveStatus(id, ['published', 'held'], 'deleted', { clearBody: true })
     : await moveStatus(id, ['published', 'held'], 'removed', { reviewer: user.id });
   if (!moved) return fail('That comment is already gone.');
-  if (moved.was === 'published') await withdrawNotifications(moved);
-
-  const [{ count }] = await db.select({ count: savedFlags.comments }).from(savedFlags).where(eq(savedFlags.id, comment.postId));
-  return { success: true, count };
+  if (moved.was === 'published') after(() => withdrawNotifications(moved));
+  return { success: true, count: moved.comments };
 }
 
 /** Unread notifications about a comment that's gone, unless the person has another one up there. */

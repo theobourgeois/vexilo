@@ -24,6 +24,10 @@ export type CommentView = {
   /** The viewer can take it down: it's theirs, it's on their post, or they're an admin. */
   canDelete: boolean;
   replies: CommentView[];
+  /** Client only: sent and shown, not confirmed yet. */
+  pending?: boolean;
+  /** Client only: being deleted; hidden unless the server says no. */
+  removing?: boolean;
 };
 
 export type Viewer = { id: string; isAdmin: boolean } | null;
