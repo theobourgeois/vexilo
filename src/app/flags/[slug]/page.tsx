@@ -26,7 +26,11 @@ export default async function CollectionPage({ params }: Props) {
   if (!collection) notFound();
   const result = await getCollectionFlags(collection.slug);
   if (!result) notFound();
-  const live = await getLiveFavorites(result.flags.map((flag) => flag.id));
+  // A hand-picked list reads in its own order (countries A to Z), not by popularity.
+  const listed = collection.criteria.flags;
+  const position = new Map(listed?.map((flag, i) => [flag.id, i]));
+  const shown = listed ? [...result.flags].sort((a, b) => position.get(a.id)! - position.get(b.id)!) : result.flags;
+  const live = await getLiveFavorites(shown.map((flag) => flag.id));
   const url = absoluteUrl(collectionPath(collection.slug));
   const others = COLLECTIONS.filter((other) => other.slug !== collection.slug);
   // Same kind first, so a colour collection leads to the other colours.
@@ -49,7 +53,7 @@ export default async function CollectionPage({ params }: Props) {
               mainEntity: {
                 '@type': 'ItemList',
                 numberOfItems: result.total,
-                itemListElement: result.flags.slice(0, 30).map((flag, i) => ({
+                itemListElement: shown.slice(0, 30).map((flag, i) => ({
                   '@type': 'ListItem',
                   position: i + 1,
                   url: absoluteUrl(flagPath(flag.name)),
@@ -90,9 +94,9 @@ export default async function CollectionPage({ params }: Props) {
         <p className='mt-1.5 max-w-[680px] text-[14px] text-subtle'>{collection.description}</p>
       </div>
 
-      {result.flags.length > 0 ? (
+      {shown.length > 0 ? (
         <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
-          {result.flags.map((flag) => (
+          {shown.map((flag) => (
             <FlagCard
               key={flag.id}
               id={flag.id}
