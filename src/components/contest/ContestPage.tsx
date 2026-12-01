@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -19,14 +18,17 @@ import FlagImage from '@/components/FlagImage';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { CONTEST_ART, DEFAULT_RULES, formatContestDate } from '@/lib/contest';
+import { DEFAULT_RULES, formatContestDate } from '@/lib/contest';
+import { bandGradient, type FlagBand } from '@/lib/flag-band';
 import { openSignIn } from '@/lib/sign-in';
 import { cn } from '@/lib/utils';
-import { ContestDate, ContestTimeline, initials } from './contest-ui';
+import ContestArt, { hasContestArt } from './ContestArt';
+import { ContestDate, ContestRange, ContestTimeLeft, ContestTimeline, DAY_MS, initials } from './contest-ui';
 
 type Contest = ContestView['contest'];
 
 const NUMBER_WORDS = ['', 'one', 'two', 'three', 'four', 'five', 'six'];
+const OPEN_BAND: FlagBand = { from: 'hsl(222 58% 36%)', to: 'hsl(222 60% 15%)' };
 
 export default function ContestPage({ view, archive }: { view: ContestView; archive: ArchivedContest[] }) {
   const phase = view.contest.phase;
@@ -60,7 +62,6 @@ function Prompt({ view }: { view: ContestView }) {
   const [withdrawing, setWithdrawing] = React.useState(false);
   const open = contest.phase === 'open';
   const entered = open ? myEntry : null;
-  const art = CONTEST_ART[contest.slug];
 
   async function withdraw() {
     if (!confirm('Withdraw your entry? You can enter again until entries close.')) return;
@@ -77,71 +78,110 @@ function Prompt({ view }: { view: ContestView }) {
   const action = open
     ? { href: `/create?contest=${contest.slug}`, label: myEntry ? 'Edit your entry' : 'Start your entry' }
     : { href: '/create', label: 'Warm up in the flag maker' };
-
-  const copy = (
-    <>
-      {contest.brief && <p className='max-w-[580px] whitespace-pre-line text-[14.5px] leading-[1.6] text-subtle'>{contest.brief}</p>}
-      {contest.prize && !entered && <p className='mt-2.5 max-w-[580px] text-[14.5px] leading-[1.6] text-subtle'>{contest.prize}</p>}
-      <div className='mt-5 flex flex-wrap items-center gap-x-[18px] gap-y-2 text-[13px] text-subtle'>
-        <Button asChild size='lg'>
-          <Link href={action.href}>{action.label}</Link>
-        </Button>
-        <button type='button' onClick={() => setRulesOpen(true)} className='cursor-pointer font-medium text-main hover:underline'>
-          Rules
-        </button>
-        {open && (
-          <button
-            type='button'
-            onClick={() => (view.signedIn ? setPickOpen(true) : openSignIn())}
-            className='cursor-pointer font-medium text-main hover:underline'
-          >
-            Use one of your flags
-          </button>
-        )}
-        {entered ? (
-          <button type='button' onClick={withdraw} disabled={withdrawing} className='inline-flex cursor-pointer items-center gap-1 hover:text-foreground'>
-            {withdrawing && <Loader2 className='size-3.5 animate-spin' />}
-            Withdraw
-          </button>
-        ) : (
-          open &&
-          contest.entryCount > 0 && (
-            <span>
-              {contest.entryCount} {contest.entryCount === 1 ? 'flag' : 'flags'} entered so far
-            </span>
-          )
-        )}
-      </div>
-    </>
-  );
+  const showArt = Boolean(entered) || hasContestArt(contest.slug);
+  const winnerAt = new Date(contest.endsAt.getTime() + DAY_MS);
 
   return (
-    <section className='pt-8 sm:pt-11'>
-      <ContestHeader contest={contest} />
+    <section className='pt-6 sm:pt-9'>
+      <div
+        className='flag-band relative isolate flex flex-col overflow-hidden rounded-[22px] sm:min-h-[330px] sm:flex-row'
+        style={{ backgroundImage: bandGradient(OPEN_BAND) }}
+      >
+        <div className={cn('relative z-[2] flex flex-col px-6 pb-6 pt-6 sm:px-8 sm:pb-7 sm:pt-7', showArt && 'sm:max-w-[420px] sm:flex-1')}>
+          <span className='inline-flex h-[26px] items-center gap-[7px] self-start rounded-full bg-white/[0.14] px-[11px] text-[12px] font-semibold'>
+            {open ? (
+              <>
+                <span className='size-[7px] rounded-full bg-[#4ade80] shadow-[0_0_0_3px_rgb(74_222_128/0.25)]' />
+                Open for entries
+                <ContestTimeLeft date={contest.votingStartsAt} prefix=' · ' suffix=' left' />
+              </>
+            ) : (
+              <>
+                Opens <ContestDate date={contest.startsAt} />
+              </>
+            )}
+          </span>
+          <h1 className='mt-4 text-[28px] font-semibold leading-[1.1] tracking-[-0.035em] sm:text-[32px]'>{contest.theme}</h1>
+          <p className='mt-2 text-[14px] text-subtle'>
+            {contest.title} contest
+            {open && contest.entryCount > 0 && ` · ${contest.entryCount} ${contest.entryCount === 1 ? 'flag' : 'flags'} entered`}
+          </p>
+          <div className='mt-auto flex flex-wrap gap-2 pt-7'>
+            <Button asChild>
+              <Link href={action.href}>{action.label}</Link>
+            </Button>
+            {open && (
+              <Button variant='neutral' onClick={() => (view.signedIn ? setPickOpen(true) : openSignIn())}>
+                Use one of your flags
+              </Button>
+            )}
+          </div>
+        </div>
+        {showArt && (
+          <div className='relative h-[230px] shrink-0 sm:h-auto sm:flex-1'>
+            {entered ? (
+              <div className='absolute inset-0 flex flex-col items-center justify-center px-6 pb-5 pt-4'>
+                <div className='flag-stage min-h-0 w-full max-w-[360px] flex-1'>
+                  <FlagImage src={entered.image} alt={entered.title} maxHeight={200} area={300 * 200} />
+                </div>
+                <p className='mt-3 max-w-full truncate text-[13.5px] font-medium'>{entered.title}</p>
+                <p className='text-[12.5px] text-muted-foreground'>
+                  Your entry · voters see it <ContestDate date={contest.votingStartsAt} />
+                </p>
+              </div>
+            ) : (
+              <ContestArt slug={contest.slug} />
+            )}
+          </div>
+        )}
+      </div>
 
-      {entered ? (
-        <div className='mt-[26px] grid items-start gap-8 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]'>
-          <div>{copy}</div>
-          <div className='rounded-[14px] bg-stage px-4 pb-3 pt-[18px]'>
-            <div className='flag-stage aspect-[3/2] w-full'>
-              <FlagImage src={entered.image} alt={entered.title} maxHeight={300} area={450 * 300} />
-            </div>
-            <p className='mt-3 truncate text-[13.5px] font-medium'>{entered.title}</p>
-            <p className='mt-px text-[12.5px] text-muted-foreground'>
-              Your entry · voters see it <ContestDate date={contest.votingStartsAt} />
-            </p>
+      <div className='mt-8 grid gap-8 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] sm:gap-12'>
+        <div>
+          {contest.brief && <p className='whitespace-pre-line text-[14.5px] leading-[1.65] text-subtle'>{contest.brief}</p>}
+          {contest.prize && <p className='mt-3 text-[14.5px] leading-[1.65] text-subtle'>{contest.prize}</p>}
+        </div>
+        <div>
+          <dl className='grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-[13.5px]'>
+            {!open && (
+              <>
+                <dt className='text-muted-foreground'>Entries open</dt>
+                <dd>
+                  <ContestDate date={contest.startsAt} />
+                </dd>
+              </>
+            )}
+            <dt className='text-muted-foreground'>Entries close</dt>
+            <dd>
+              <ContestDate date={contest.votingStartsAt} />
+            </dd>
+            <dt className='text-muted-foreground'>Voting</dt>
+            <dd>
+              <ContestRange from={contest.votingStartsAt} to={contest.endsAt} />
+            </dd>
+            <dt className='text-muted-foreground'>Winner</dt>
+            <dd>
+              <ContestDate date={winnerAt} />
+            </dd>
+          </dl>
+          <div className='mt-4 flex flex-wrap items-center gap-x-[18px] gap-y-2 text-[13px]'>
+            <button type='button' onClick={() => setRulesOpen(true)} className='cursor-pointer font-medium text-main hover:underline'>
+              Rules
+            </button>
+            {entered && (
+              <button
+                type='button'
+                onClick={withdraw}
+                disabled={withdrawing}
+                className='inline-flex cursor-pointer items-center gap-1 text-subtle hover:text-foreground'
+              >
+                {withdrawing && <Loader2 className='size-3.5 animate-spin' />}
+                Withdraw your entry
+              </button>
+            )}
           </div>
         </div>
-      ) : art ? (
-        <div className='mt-[26px] grid items-start gap-6 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] sm:gap-8'>
-          <div>{copy}</div>
-          <div className='order-first aspect-[1200/502] overflow-hidden rounded-[14px] sm:order-none'>
-            <Image src={art} alt='' width={1200} height={630} priority sizes='(min-width: 640px) 380px, 100vw' className='w-full' />
-          </div>
-        </div>
-      ) : (
-        <div className='mt-[26px]'>{copy}</div>
-      )}
+      </div>
 
       <Dialog open={rulesOpen} onOpenChange={setRulesOpen}>
         <DialogContent className='max-w-[460px] sm:max-w-[460px]'>
