@@ -1,4 +1,5 @@
 import type { ColorFamily } from '@/lib/flag-search-terms';
+import { COUNTRY_ROWS } from '@/lib/games/pool-data';
 
 /**
  * Which flags belong to a collection. A flag must have every colour in `colors` (and with
@@ -11,6 +12,11 @@ export type CollectionCriteria = {
   symbols?: { emblemTags?: string[]; traits?: string[]; tags?: string[] };
   /** Proposals and fiction normally sort after real flags; collections of them keep one order. */
   mixFiction?: boolean;
+  /**
+   * A hand-picked list instead of a search: exactly these flags, all shown, in this order on the
+   * collection page. The index tile still shows the most popular one.
+   */
+  flags?: { id: string; name: string }[];
 };
 
 export type CollectionGroup = 'Colours' | 'Patterns' | 'Symbols' | 'Topics';
@@ -25,6 +31,9 @@ export type FlagCollection = {
 };
 
 export const COLLECTION_GROUPS: CollectionGroup[] = ['Colours', 'Patterns', 'Symbols', 'Topics'];
+
+// One flag for each of the 197 countries, the hand-picked list the games use.
+const COUNTRY_FLAGS = COUNTRY_ROWS.map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
 
 export const COLLECTIONS: FlagCollection[] = [
   {
@@ -292,6 +301,13 @@ export const COLLECTIONS: FlagCollection[] = [
     description: 'Flags with a bear, like those of California, Berlin and Bern.',
     group: 'Symbols',
     criteria: { symbols: { emblemTags: ['bear'] } },
+  },
+  {
+    slug: 'countries',
+    title: 'Country Flags',
+    description: `The national flags of all ${COUNTRY_FLAGS.length} countries, from Afghanistan to Zimbabwe, including Kosovo, Palestine and Taiwan.`,
+    group: 'Topics',
+    criteria: { flags: COUNTRY_FLAGS },
   },
   {
     slug: 'communist',

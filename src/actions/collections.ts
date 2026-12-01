@@ -24,8 +24,9 @@ const hasAnyTag = (tags: string[]) =>
 
 const isFiction = sql`(${hasAnyTag(FICTION_TAGS)} OR ${flags.name} ~* ${FICTION_NAME})`;
 
-function collectionWhere({ colors, onlyColors, symbols }: CollectionCriteria) {
+function collectionWhere({ colors, onlyColors, symbols, flags: listed }: CollectionCriteria) {
   const conditions: SQL[] = [];
+  if (listed) conditions.push(inArray(flags.id, listed.map((flag) => flag.id)));
   if (colors?.length) {
     const families = textArray(colors);
     conditions.push(sql`EXISTS (SELECT 1 FROM ${flagColors} WHERE ${flagColors.flagId} = ${flags.id}
@@ -71,12 +72,12 @@ const getCachedCollectionFlags = unstable_cache(
         .from(flags)
         .where(where)
         .orderBy(...(collection.criteria.mixFiction ? order : [isFiction, ...order]))
-        .limit(COLLECTION_LIMIT),
+        .limit(collection.criteria.flags?.length ?? COLLECTION_LIMIT),
       db.select({ total: sql<number>`count(*)::int` }).from(flags).where(where),
     ]);
     return { flags: rows, total };
   },
-  ['flag-collection-v2'],
+  ['flag-collection-v3'],
   { revalidate: CACHE_SECONDS },
 );
 
