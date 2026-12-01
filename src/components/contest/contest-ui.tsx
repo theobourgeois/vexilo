@@ -38,7 +38,18 @@ export function ContestDate({ date }: { date: Date }) {
   return useNow() && formatContestDate(date);
 }
 
-const DAY_MS = 86_400_000;
+/** "Dec 21 – Jan 4", in the viewer's time zone. */
+export function ContestRange({ from, to }: { from: Date; to: Date }) {
+  return useNow() && dateRange(from, to);
+}
+
+/** Time until a date ("19 days"), kept current; nothing until mounted. */
+export function ContestTimeLeft({ date, prefix = '', suffix = '' }: { date: Date; prefix?: string; suffix?: string }) {
+  const now = useNow();
+  return now && `${prefix}${timeLeft(date, now)}${suffix}`;
+}
+
+export const DAY_MS = 86_400_000;
 // The winner is announced by hand, so this stretch of the bar is just a short fixed one.
 const WINNER_DAYS = 3;
 
