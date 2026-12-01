@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import React from 'react';
 import { getNotifications, getUnreadNotificationCount, markNotificationsRead, type NotificationGroup } from '@/actions/community';
 import FlagImage from '@/components/FlagImage';
-import { Bell, Heart, Loader2, Shuffle, UserPlus } from '@/components/icons';
+import { Bell, ChatCircle, Heart, Loader2, Shuffle, UserPlus } from '@/components/icons';
 import { SvgLogo } from '@/components/svg-logo';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { formatContestDate } from '@/lib/contest';
@@ -135,8 +135,16 @@ function Item({ group, onNavigate }: { group: NotificationGroup; onNavigate: () 
       )}
     </>
   );
-  const href = group.type === 'follow' && group.total === 1 && first ? profilePath(first.username) : group.post?.path ?? (first ? profilePath(first.username) : '#');
-  const Icon = group.type === 'like' ? Heart : group.type === 'remix' ? Shuffle : UserPlus;
+  const commentish = group.type === 'comment' || group.type === 'reply';
+  const href =
+    group.type === 'follow' && group.total === 1 && first
+      ? profilePath(first.username)
+      : group.post
+        ? `${group.post.path}${commentish ? '#comments' : ''}`
+        : first
+          ? profilePath(first.username)
+          : '#';
+  const Icon = group.type === 'like' ? Heart : group.type === 'remix' ? Shuffle : commentish ? ChatCircle : UserPlus;
 
   return (
     <Link href={href} onClick={onNavigate} className={cn('flex items-center gap-3 px-4 py-3 hover:bg-foreground/[0.04]', group.unread && 'bg-main-soft')}>
@@ -145,7 +153,7 @@ function Item({ group, onNavigate }: { group: NotificationGroup; onNavigate: () 
         <span
           className={cn(
             'absolute -bottom-1 -right-1 flex size-[18px] items-center justify-center rounded-full border-2 border-popover text-white',
-            group.type === 'like' ? 'bg-rose-500' : group.type === 'remix' ? 'bg-violet-500' : 'bg-sky-500',
+            group.type === 'like' ? 'bg-rose-500' : group.type === 'remix' ? 'bg-violet-500' : commentish ? 'bg-emerald-500' : 'bg-sky-500',
           )}
         >
           <Icon weight='fill' className='size-2.5' />
@@ -156,7 +164,12 @@ function Item({ group, onNavigate }: { group: NotificationGroup; onNavigate: () 
         {group.type === 'like' && <>liked {group.post ? <b className='font-medium'>{group.post.name}</b> : 'your design'}</>}
         {group.type === 'remix' && <>remixed your design: {group.post ? <b className='font-medium'>{group.post.name}</b> : 'a new post'}</>}
         {group.type === 'follow' && 'followed you'}
+        {group.type === 'comment' && <>commented on {group.post ? <b className='font-medium'>{group.post.name}</b> : 'your design'}</>}
+        {group.type === 'reply' && <>replied to you on {group.post ? <b className='font-medium'>{group.post.name}</b> : 'a post'}</>}
         <span className='ml-1.5 text-[12px] text-muted-foreground'>{ago(group.at)}</span>
+        {commentish && group.excerpt && (
+          <span className='mt-0.5 line-clamp-2 block text-[12.5px] text-muted-foreground'>“{group.excerpt}”</span>
+        )}
       </span>
       {group.post && group.type !== 'follow' && <FlagImage src={group.post.image} alt='' maxHeight={28} fixed />}
     </Link>

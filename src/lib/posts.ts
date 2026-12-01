@@ -24,6 +24,7 @@ export type PostCard = {
   image: string;
   path: string;
   likes: number;
+  comments: number;
   views: number;
   publishedAt: Date;
   author: PostAuthor;
@@ -60,6 +61,7 @@ function cardColumns(viewerId: string | null) {
     name: savedFlags.name,
     image: savedFlags.image,
     likes: savedFlags.likes,
+    comments: savedFlags.comments,
     views: savedFlags.views,
     publishedAt: savedFlags.publishedAt,
     authorId: users.id,
@@ -81,6 +83,7 @@ type CardRow = {
   name: string;
   image: string;
   likes: number;
+  comments: number;
   views: number;
   publishedAt: Date | null;
   authorId: string;
@@ -113,6 +116,7 @@ function toCard(row: CardRow): PostCard {
     image: row.image,
     path: postPath(row.authorName, row.slug!),
     likes: row.likes,
+    comments: row.comments,
     views: row.views,
     publishedAt: row.publishedAt!,
     author: { id: row.authorId, username: row.authorName, image: row.authorImage },

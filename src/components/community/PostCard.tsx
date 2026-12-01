@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import FlagImage from '@/components/FlagImage';
-import { Shuffle } from '@/components/icons';
+import { ChatCircle, Shuffle } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import type { PostCard as PostCardData } from '@/lib/posts';
 import { profilePath } from '@/lib/post-slug';
@@ -68,6 +68,17 @@ export default function PostCard({ post, showAuthor = true }: { post: PostCardDa
             </p>
           )}
         </div>
+        {post.comments > 0 && (
+          <Link
+            href={`${post.path}#comments`}
+            onClick={(event) => event.stopPropagation()}
+            aria-label={`${post.comments} ${post.comments === 1 ? 'comment' : 'comments'}`}
+            className='inline-flex h-8 shrink-0 items-center gap-1.5 px-1 tabular-nums text-[13px] text-muted-foreground hover:text-foreground'
+          >
+            <ChatCircle className='size-[13px]' />
+            {post.comments.toLocaleString()}
+          </Link>
+        )}
         <LikePill postId={post.id} liked={post.liked} likes={post.likes} />
       </div>
     </article>

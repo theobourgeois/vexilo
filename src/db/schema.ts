@@ -1,5 +1,6 @@
 import { Flag } from '@/lib/types';
 import type { EmblemPlacement, StoredStudioDesign } from '@/lib/studio-design';
+import type { CommentModeration, CommentStatus } from '@/lib/moderation/decide';
 import { relations, sql } from 'drizzle-orm';
 import {
   date,
@@ -529,6 +530,8 @@ export const savedFlags = createTable(
     tags: text('tags').array().notNull().default([]),
     publishedAt: timestamp('published_at', { mode: 'date' }),
     likes: integer('likes').notNull().default(0),
+    /** Published comments. */
+    comments: integer('comments').notNull().default(0),
     views: integer('views').notNull().default(0),
     /** Colours read from `paletteImage`; read again once the image changes. */
     palette: jsonb('palette').$type<{ hex: string; name: string; share: number }[]>(),
@@ -585,7 +588,7 @@ export const follows = createTable(
   ],
 );
 
-export type NotificationType = 'like' | 'follow' | 'remix';
+export type NotificationType = 'like' | 'follow' | 'remix' | 'comment' | 'reply';
 
 /** Likes, follows and remixes, for the bell. One per actor, kind and post; grouped when shown. */
 export const notifications = createTable(
@@ -608,6 +611,53 @@ export const notifications = createTable(
     // NULLS NOT DISTINCT in the migration, so one follow notification per follower too.
     uniqueIndex('notification_once_idx').on(table.userId, table.actorId, table.type, table.postId),
   ],
+);
+
+/**
+ * Comments on posts. Replies are one level deep: `parentId` always points at a top-level comment.
+ * See src/lib/moderation for how `status` is decided; turned-down comments are kept with their
+ * scores so the thresholds can be re-tuned.
+ */
+export const postComments = createTable(
+  'post_comment',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    postId: uuid('post_id')
+      .notNull()
+      .references(() => savedFlags.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    parentId: uuid('parent_id').references((): AnyPgColumn => postComments.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    status: varchar('status', { length: 16 }).$type<CommentStatus>().notNull(),
+    moderation: jsonb('moderation').$type<CommentModeration>(),
+    reports: integer('reports').notNull().default(0),
+    createdAt: timestamp('created_at', { mode: 'date' }).notNull().defaultNow(),
+    reviewedAt: timestamp('reviewed_at', { mode: 'date' }),
+    reviewedBy: uuid('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
+  },
+  (table) => [
+    index('post_comment_post_idx').on(table.postId, table.createdAt),
+    index('post_comment_status_idx').on(table.status, table.createdAt.desc()),
+    index('post_comment_user_idx').on(table.userId, table.createdAt.desc()),
+    index('post_comment_reported_idx').on(table.createdAt.desc()).where(sql`${table.reports} > 0`),
+  ],
+);
+
+export const commentReports = createTable(
+  'comment_report',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    commentId: uuid('comment_id')
+      .notNull()
+      .references(() => postComments.id, { onDelete: 'cascade' }),
+    reason: varchar('reason', { length: 32 }).notNull(),
+    createdAt: timestamp('created_at', { mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.commentId] })],
 );
 
 /**

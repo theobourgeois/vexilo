@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { db } from '@/db';
 import { getContestNotices, markContestNoticesSeen, type ContestNotice } from '@/lib/contest-notifications';
-import { bannedUsers, flags, follows, notifications, postLikes, savedFlags, users, type NotificationType } from '@/db/schema';
+import { bannedUsers, flags, follows, notifications, postComments, postLikes, savedFlags, users, type NotificationType } from '@/db/schema';
 import { getServerAuthSession } from '@/lib/auth';
 import { allowAuthAttempt } from '@/lib/auth-rate-limit';
 import { inEncyclopedia } from '@/lib/encyclopedia';
@@ -452,11 +452,13 @@ export type NotificationGroup = {
   post: { name: string; image: string; path: string } | null;
   at: Date;
   unread: boolean;
+  /** For comments and replies: the start of the latest one. */
+  excerpt: string | null;
 };
 
 /**
- * The signed-in person's recent notifications, grouped: likes by post ("ana and 4 others liked
- * X"), follows together, remixes one by one.
+ * The signed-in person's recent notifications, grouped: likes, comments and replies by post ("ana
+ * and 4 others liked X"), follows together, remixes one by one.
  */
 export async function getNotifications(): Promise<{ groups: NotificationGroup[]; contest: ContestNotice[]; unread: number } | null> {
   const session = await getServerAuthSession();
@@ -474,6 +476,11 @@ export async function getNotifications(): Promise<{ groups: NotificationGroup[];
       postImage: savedFlags.image,
       postSlug: savedFlags.slug,
       postAuthor: sql<string | null>`(select name from ${users} u2 where u2.id = ${savedFlags.userId})`,
+      // The actor's latest comment that's still up; a notification without one isn't shown.
+      excerpt: sql<string | null>`case when ${notifications.type} in ('comment', 'reply') then (
+        select left(c.body, 140) from ${postComments} c
+         where c.post_id = ${notifications.postId} and c.user_id = ${notifications.actorId} and c.status = 'published'
+         order by c.created_at desc limit 1) end`,
     })
     .from(notifications)
     .innerJoin(users, eq(users.id, notifications.actorId))
@@ -485,13 +492,14 @@ export async function getNotifications(): Promise<{ groups: NotificationGroup[];
   const groups = new Map<string, NotificationGroup>();
   let unread = 0;
   for (const row of rows) {
-    const key = row.type === 'remix' ? `remix:${row.id}` : row.type === 'follow' ? 'follow' : `like:${row.postId}`;
+    const key = row.type === 'remix' ? `remix:${row.id}` : row.type === 'follow' ? 'follow' : `${row.type}:${row.postId}`;
     const post =
       row.postName && row.postImage && row.postSlug && row.postAuthor
         ? { name: row.postName, image: row.postImage, path: postPath(row.postAuthor, row.postSlug) }
         : null;
     // Likes and remixes of posts that have since come down aren't shown, or counted.
     if (row.type !== 'follow' && !post) continue;
+    if ((row.type === 'comment' || row.type === 'reply') && !row.excerpt) continue;
     if (!row.readAt) unread++;
     const group = groups.get(key);
     if (group) {
@@ -508,6 +516,7 @@ export async function getNotifications(): Promise<{ groups: NotificationGroup[];
       post,
       at: row.createdAt,
       unread: !row.readAt,
+      excerpt: row.excerpt,
     });
   }
   const contest = await getContestNotices(session.user.id);
@@ -521,11 +530,13 @@ export async function getUnreadNotificationCount(): Promise<number> {
   if (!session?.user) return 0;
   const [result, contest] = await Promise.all([
     db.execute<{ n: number }>(
-      // Like getNotifications: only follows, and posts that are still up.
+      // Like getNotifications: only follows, posts that are still up, and comments that are.
       sql`select count(*)::int as n from ${notifications} n
            where n.user_id = ${session.user.id} and n.read_at is null
              and (n.type = 'follow' or exists (
-               select 1 from ${savedFlags} p where p.id = n.post_id and p.published_at is not null))`,
+               select 1 from ${savedFlags} p where p.id = n.post_id and p.published_at is not null))
+             and (n.type not in ('comment', 'reply') or exists (
+               select 1 from ${postComments} c where c.post_id = n.post_id and c.user_id = n.actor_id and c.status = 'published'))`,
     ),
     getContestNotices(session.user.id, { unreadOnly: true }),
   ]);
