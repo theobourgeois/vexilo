@@ -11,6 +11,7 @@ import {
   flags,
   flagTags,
   flagViewDaily,
+  postComments,
   reports,
   type FlagAiStructuredData,
   users,
@@ -35,6 +36,7 @@ import {
   ilike,
   inArray,
   ne,
+  or,
   type SQL,
   sql,
 } from 'drizzle-orm';
@@ -1939,7 +1941,7 @@ export async function getAdminCounts() {
     return null;
   }
 
-  const [[pending], [openReports], [allFlags], [brokenImages]] = await Promise.all([
+  const [[pending], [openReports], [allFlags], [brokenImages], [commentQueue]] = await Promise.all([
     db
       .select({ count: count() })
       .from(flagRequests)
@@ -1952,6 +1954,12 @@ export async function getAdminCounts() {
       .from(flagColors)
       .where(sql`jsonb_array_length(${flagColors.colors}) = 0`)
       .catch(() => [{ count: 0 }]),
+    // Held comments, and published ones someone reported.
+    db
+      .select({ count: count() })
+      .from(postComments)
+      .where(or(eq(postComments.status, 'held'), and(eq(postComments.status, 'published'), gt(postComments.reports, 0))))
+      .catch(() => [{ count: 0 }]),
   ]);
 
   return {
@@ -1959,6 +1967,7 @@ export async function getAdminCounts() {
     reports: openReports.count,
     flags: allFlags.count,
     brokenImages: brokenImages.count,
+    comments: commentQueue.count,
   };
 }
 

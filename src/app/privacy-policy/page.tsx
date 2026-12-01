@@ -106,6 +106,11 @@ export default function PrivacyPolicyPage() {
                             We may share information with trusted third-party service providers who help us
                             operate our platform (hosting, analytics, authentication, etc.).
                         </p>
+                        <p>
+                            Comments you post are checked for harassment, spam and sexual content by TypeSafe AI,
+                            which receives the comment, the comment it replies to, and the title and description of the post it&apos;s on,
+                            but not your name or account details.
+                        </p>
                     </Sub>
                     <Sub title="Legal requirements">
                         <p>

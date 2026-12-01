@@ -9,6 +9,7 @@ import FlagViewer from '@/app/flag/[flagName]/FlagViewer';
 import DescriptionBox from '@/app/flag/[flagName]/DescriptionBox';
 import FollowButton from '@/components/community/FollowButton';
 import { LikeButton } from '@/components/community/LikeButton';
+import PostComments from '@/components/community/PostComments';
 import PostGrid from '@/components/community/PostGrid';
 import { PostGridSkeleton } from '@/components/community/PostCard';
 import PostViewTracker from '@/components/community/PostViewTracker';
@@ -19,6 +20,7 @@ import FlagImage from '@/components/FlagImage';
 import { ArrowRight, ChevronLeft, Shuffle } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { getServerAuthSession } from '@/lib/auth';
+import { listComments } from '@/lib/comments';
 import { bandGradient, flagBand } from '@/lib/flag-band';
 import { getStoredPalette, type PaletteColor } from '@/lib/flag-palette';
 import { profilePath } from '@/lib/post-slug';
@@ -39,7 +41,8 @@ async function load(params: Params) {
   const session = await getServerAuthSession();
   const viewerId = session?.user?.id ?? null;
   const post = await getPost(decodeURIComponent(username), decodeURIComponent(slug), viewerId);
-  return { post, viewerId, username: decodeURIComponent(username) };
+  const viewer = session?.user ? { id: session.user.id, isAdmin: Boolean(session.user.isAdmin) } : null;
+  return { post, viewerId, viewer, username: decodeURIComponent(username) };
 }
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
@@ -61,7 +64,7 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
 }
 
 export default async function PostPage({ params }: { params: Params }) {
-  const { post, viewerId, username } = await load(params);
+  const { post, viewerId, viewer, username } = await load(params);
   if (!post) notFound();
   if (post.author.username !== username) permanentRedirect(post.path);
 
@@ -166,6 +169,9 @@ export default async function PostPage({ params }: { params: Params }) {
       </div>
 
       <div className='mx-auto max-w-[1312px] px-4 pb-16 md:px-8'>
+        <Suspense fallback={null}>
+          <Comments postId={post.id} authorId={post.author.id} count={post.comments} viewer={viewer} />
+        </Suspense>
         {post.remixCount > 0 && (
           <Suspense fallback={<PostGridSkeleton count={4} />}>
             <Remixes post={post} viewerId={viewerId} />
@@ -195,6 +201,22 @@ function SectionHeading({ title, count, action }: { title: string; count?: numbe
       {action && <div className='shrink-0'>{action}</div>}
     </div>
   );
+}
+
+async function Comments({
+  postId,
+  authorId,
+  count,
+  viewer,
+}: {
+  postId: string;
+  authorId: string;
+  count: number;
+  viewer: { id: string; isAdmin: boolean } | null;
+}) {
+  // Skips the query on posts nobody's commented on (most of them), unless the viewer might have one waiting.
+  const threads = count > 0 || viewer ? await listComments({ id: postId, authorId }, viewer) : [];
+  return <PostComments postId={postId} initial={threads} initialCount={count} />;
 }
 
 async function Remixes({ post, viewerId }: { post: PostDetail; viewerId: string | null }) {

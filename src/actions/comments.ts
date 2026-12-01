@@ -1,0 +1,399 @@
+'use server';
+
+import { and, desc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '@/db';
+import { bannedUsers, notifications, postComments, savedFlags, users, type NotificationType } from '@/db/schema';
+import { getServerAuthSession } from '@/lib/auth';
+import { allowAuthAttempt } from '@/lib/auth-rate-limit';
+import type { CommentView } from '@/lib/comments';
+import { checkCommentBasics } from '@/lib/moderation/basic';
+import { decide, rejectionMessage, type CommentModeration, type CommentStatus } from '@/lib/moderation/decide';
+import { scoreComment, type JevScores } from '@/lib/moderation/jev';
+import { postPath } from '@/lib/post-slug';
+
+/*
+ * Comments on posts. A new comment goes through the basic checks (empty, too long, links, slurs),
+ * then Jev, which decides whether it's published, held for an admin, or turned down (see
+ * src/lib/moderation). `vexilo_saved_flag.comments` counts published comments; every change of
+ * status adjusts it in the same statement, since prod's driver has no transactions.
+ */
+
+type Fail = { success: false; message: string };
+const fail = (message: string): Fail => ({ success: false, message });
+const uuid = z.string().uuid();
+
+/** Reports from this many people hold a comment until an admin looks at it. */
+const REPORTS_TO_HOLD = 3;
+
+async function commenter() {
+  const session = await getServerAuthSession();
+  if (!session?.user) return null;
+  const [user] = await db
+    .select({
+      id: users.id,
+      username: users.name,
+      image: users.image,
+      isAnonymous: users.isAnonymous,
+      isAdmin: users.isAdmin,
+      isTrusted: users.isTrusted,
+      banned: sql<boolean>`exists (select 1 from ${bannedUsers} where ${bannedUsers.userId} = ${users.id})`,
+    })
+    .from(users)
+    .where(eq(users.id, session.user.id))
+    .limit(1);
+  return user ?? null;
+}
+
+async function notify(userId: string, actorId: string, type: NotificationType, postId: string) {
+  if (userId === actorId) return;
+  // Commenting again on the same post brings the notification back up rather than adding one.
+  await db
+    .insert(notifications)
+    .values({ userId, actorId, type, postId })
+    .onConflictDoUpdate({
+      target: [notifications.userId, notifications.actorId, notifications.type, notifications.postId],
+      set: { createdAt: sql`now()`, readAt: null },
+    });
+}
+
+/** Tells the post's author and, for a reply, whoever was replied to. */
+async function notifyPublished(comment: { postId: string; userId: string; postAuthorId: string; replyToUserId: string | null }) {
+  const { postId, userId, postAuthorId, replyToUserId } = comment;
+  await Promise.all([
+    replyToUserId ? notify(replyToUserId, userId, 'reply', postId) : null,
+    replyToUserId !== postAuthorId ? notify(postAuthorId, userId, 'comment', postId) : null,
+  ]);
+}
+
+// ───────────────────────── Posting ─────────────────────────
+
+const addSchema = z.object({
+  postId: uuid,
+  body: z.string().max(5000),
+  /** The comment being replied to; a reply to a reply goes under the same top-level comment. */
+  replyTo: uuid.nullable(),
+});
+
+export type AddCommentResult =
+  | { success: true; comment: CommentView; count: number }
+  /** `rejected`: moderation turned it down (the message says why), not a failure to retry. */
+  | (Fail & { rejected?: boolean });
+
+export async function addComment(input: { postId: string; body: string; replyTo: string | null }): Promise<AddCommentResult> {
+  const parsed = addSchema.safeParse(input);
+  if (!parsed.success) return fail('That comment couldn’t be posted.');
+  const user = await commenter();
+  if (!user) return fail('Sign in to comment.');
+  if (user.banned) return fail('Your account can’t comment.');
+  if (user.isAnonymous) return fail('Create an account to comment.');
+
+  const basic = checkCommentBasics(parsed.data.body);
+  if (!basic.ok) return { ...fail(basic.message), rejected: basic.reason !== 'empty' && basic.reason !== 'too_long' };
+  if (!(await allowAuthAttempt('comment', user.id, 15))) return fail('You’ve commented a lot just now. Try again in a few minutes.');
+
+  const { postId, replyTo } = parsed.data;
+  const [post] = await db
+    .select({ id: savedFlags.id, userId: savedFlags.userId, name: savedFlags.name, description: savedFlags.description })
+    .from(savedFlags)
+    .where(and(eq(savedFlags.id, postId), isNotNull(savedFlags.publishedAt)))
+    .limit(1);
+  if (!post) return fail('That post isn’t up any more.');
+
+  const [target] = replyTo
+    ? await db
+        .select({ id: postComments.id, parentId: postComments.parentId, userId: postComments.userId, body: postComments.body })
+        .from(postComments)
+        .where(and(eq(postComments.id, replyTo), eq(postComments.postId, postId), eq(postComments.status, 'published')))
+        .limit(1)
+    : [];
+  if (replyTo && !target) return fail('That comment isn’t there any more.');
+
+  const trusted = user.isAdmin || user.isTrusted;
+  let moderation: CommentModeration;
+  let status: Extract<CommentStatus, 'published' | 'held' | 'rejected'>;
+  let flagged: (keyof JevScores)[] = [];
+  if (trusted) {
+    moderation = { source: 'trusted' };
+    status = 'published';
+  } else {
+    const jev = await scoreComment(basic.text, { postName: post.name, postDescription: post.description, replyingTo: target?.body ?? null });
+    const decision = decide(jev?.scores ?? null, { trusted });
+    status = decision.status;
+    flagged = decision.flagged;
+    moderation = jev ? { source: 'jev', model: jev.model, scores: jev.scores, flagged } : { source: 'unavailable' };
+  }
+
+  // Turned-down comments are kept (never shown) so the thresholds can be checked against them.
+  const parentId = target ? (target.parentId ?? target.id) : null;
+  const result = await db.execute<{ id: string; created_at: string | Date; comments: number | null }>(sql`
+    with ins as (
+      insert into ${postComments} (post_id, user_id, parent_id, body, status, moderation)
+      values (${postId}, ${user.id}, ${parentId}, ${basic.text}, ${status}, ${JSON.stringify(moderation)}::jsonb)
+      returning id, created_at, status
+    ), bump as (
+      update ${savedFlags} set comments = ${savedFlags.comments} + 1
+       where ${savedFlags.id} = ${postId} and exists (select 1 from ins where status = 'published')
+      returning comments
+    )
+    select ins.id, ins.created_at, (select comments from bump) as comments from ins
+  `);
+  const [row] = rowsOf<{ id: string; created_at: string | Date; comments: number | null }>(result);
+  if (!row) return fail('That comment couldn’t be posted. Try again.');
+
+  if (status === 'rejected') return { ...fail(rejectionMessage(flagged)), rejected: true };
+  if (status === 'published') {
+    await notifyPublished({ postId, userId: user.id, postAuthorId: post.userId, replyToUserId: target?.userId ?? null });
+  }
+
+  const [{ count }] = await db.select({ count: savedFlags.comments }).from(savedFlags).where(eq(savedFlags.id, postId));
+  return {
+    success: true,
+    count,
+    comment: {
+      id: row.id,
+      parentId,
+      body: basic.text,
+      status,
+      createdAt: new Date(row.created_at),
+      author: { id: user.id, username: user.username, image: user.image },
+      byPostAuthor: user.id === post.userId,
+      mine: true,
+      canDelete: true,
+      replies: [],
+    },
+  };
+}
+
+// ───────────────────────── Taking down ─────────────────────────
+
+/**
+ * Moves a comment from one of `from` to `to`, keeping the post's count right, in one statement.
+ * Returns what it was, or nothing if it wasn't in one of `from`.
+ */
+async function moveStatus(
+  id: string,
+  from: CommentStatus[],
+  to: CommentStatus,
+  options: { reviewer?: string; clearBody?: boolean; clearReports?: boolean } = {},
+) {
+  const result = await db.execute<{ post_id: string; user_id: string; parent_id: string | null; was: CommentStatus }>(sql`
+    with old as (
+      select id, status, post_id from ${postComments}
+       where id = ${id} and status in (${sql.join(from.map((s) => sql`${s}`), sql`, `)})
+    ), upd as (
+      update ${postComments} c
+         set status = ${to},
+             body = case when ${options.clearBody ?? false} then '' else c.body end,
+             reports = case when ${options.clearReports ?? false} then 0 else c.reports end,
+             reviewed_at = case when ${options.reviewer ?? null}::uuid is null then c.reviewed_at else now() end,
+             reviewed_by = coalesce(${options.reviewer ?? null}::uuid, c.reviewed_by)
+        from old
+       where c.id = old.id
+      returning c.post_id, c.user_id, c.parent_id, old.status as was
+    ), bump as (
+      update ${savedFlags} p
+         set comments = greatest(p.comments
+           + case when ${to} = 'published' then 1 else 0 end
+           - case when upd.was = 'published' then 1 else 0 end, 0)
+        from upd
+       where p.id = upd.post_id and (upd.was = 'published') <> (${to} = 'published')
+      returning p.id
+    )
+    select post_id, user_id, parent_id, was from upd
+  `);
+  return rowsOf<{ post_id: string; user_id: string; parent_id: string | null; was: CommentStatus }>(result)[0] ?? null;
+}
+
+/**
+ * Takes a comment down. Its author deletes it (the text goes too); the post's author or an admin
+ * removes it (kept, for the record). Replies under it stay, under a placeholder.
+ */
+export async function deleteComment(id: string): Promise<{ success: true; count: number } | Fail> {
+  if (!uuid.safeParse(id).success) return fail('That comment doesn’t exist.');
+  const user = await commenter();
+  if (!user) return fail('Sign in first.');
+  const [comment] = await db
+    .select({ userId: postComments.userId, postId: postComments.postId, postAuthorId: savedFlags.userId })
+    .from(postComments)
+    .innerJoin(savedFlags, eq(savedFlags.id, postComments.postId))
+    .where(eq(postComments.id, id))
+    .limit(1);
+  if (!comment) return fail('That comment doesn’t exist.');
+
+  const own = comment.userId === user.id;
+  if (!own && comment.postAuthorId !== user.id && !user.isAdmin) return fail('You can’t delete that comment.');
+  const moved = own
+    ? await moveStatus(id, ['published', 'held'], 'deleted', { clearBody: true })
+    : await moveStatus(id, ['published', 'held'], 'removed', { reviewer: user.id });
+  if (!moved) return fail('That comment is already gone.');
+  if (moved.was === 'published') await withdrawNotifications(moved);
+
+  const [{ count }] = await db.select({ count: savedFlags.comments }).from(savedFlags).where(eq(savedFlags.id, comment.postId));
+  return { success: true, count };
+}
+
+/** Unread notifications about a comment that's gone, unless the person has another one up there. */
+async function withdrawNotifications(comment: { post_id: string; user_id: string }) {
+  const [other] = await db
+    .select({ id: postComments.id })
+    .from(postComments)
+    .where(and(eq(postComments.postId, comment.post_id), eq(postComments.userId, comment.user_id), eq(postComments.status, 'published')))
+    .limit(1);
+  if (other) return;
+  await db
+    .delete(notifications)
+    .where(
+      and(
+        eq(notifications.actorId, comment.user_id),
+        eq(notifications.postId, comment.post_id),
+        inArray(notifications.type, ['comment', 'reply']),
+        sql`${notifications.readAt} is null`,
+      ),
+    );
+}
+
+// ───────────────────────── Reporting ─────────────────────────
+
+const REPORT_REASONS = ['harassment', 'hate', 'spam', 'sexual', 'other'] as const;
+export type CommentReportReason = (typeof REPORT_REASONS)[number];
+
+/** Reports someone else's comment. Enough reports hold it until an admin looks. */
+export async function reportComment(id: string, reason: CommentReportReason): Promise<{ success: true; hidden: boolean } | Fail> {
+  if (!uuid.safeParse(id).success || !REPORT_REASONS.includes(reason)) return fail('That report couldn’t be sent.');
+  const user = await commenter();
+  if (!user) return fail('Sign in to report comments.');
+  if (user.banned || user.isAnonymous) return fail('Create an account to report comments.');
+  if (!(await allowAuthAttempt('comment-report', user.id, 30))) return fail('You’ve reported a lot just now. Try again later.');
+
+  const result = await db.execute<{ status: CommentStatus }>(sql`
+    with ins as (
+      insert into vexilo_comment_report (user_id, comment_id, reason)
+      select ${user.id}, id, ${reason} from ${postComments}
+       where id = ${id} and status = 'published' and user_id <> ${user.id}
+      on conflict do nothing
+      returning comment_id
+    ), upd as (
+      update ${postComments} c
+         set reports = c.reports + 1,
+             status = case when c.reports + 1 >= ${REPORTS_TO_HOLD} and c.reviewed_at is null then 'held' else c.status end
+        from ins
+       where c.id = ins.comment_id
+      returning c.post_id, c.status
+    ), bump as (
+      update ${savedFlags} p set comments = greatest(p.comments - 1, 0)
+        from upd where p.id = upd.post_id and upd.status = 'held'
+      returning p.id
+    )
+    select status from upd
+  `);
+  const [row] = rowsOf<{ status: CommentStatus }>(result);
+  // Nothing changed: already reported by them, their own, or no longer up. Same answer either way.
+  return { success: true, hidden: row?.status === 'held' };
+}
+
+// ───────────────────────── Admin ─────────────────────────
+
+export type QueueView = 'held' | 'reported' | 'rejected';
+
+export type QueueComment = {
+  id: string;
+  body: string;
+  status: CommentStatus;
+  createdAt: Date;
+  reports: number;
+  reasons: string[];
+  moderation: CommentModeration | null;
+  author: { id: string; username: string; image: string | null };
+  post: { name: string; image: string; path: string };
+  replyingTo: string | null;
+};
+
+async function admin() {
+  const session = await getServerAuthSession();
+  return session?.user?.isAdmin ? session.user.id : null;
+}
+
+/** Comments for an admin to look at: held ones, reported ones still up, and recent rejections. */
+export async function listCommentQueue(view: QueueView): Promise<QueueComment[]> {
+  if (!(await admin())) return [];
+  const where =
+    view === 'held'
+      ? eq(postComments.status, 'held')
+      : view === 'reported'
+        ? and(eq(postComments.status, 'published'), gt(postComments.reports, 0))
+        : eq(postComments.status, 'rejected');
+  const rows = await db
+    .select({
+      id: postComments.id,
+      body: postComments.body,
+      status: postComments.status,
+      createdAt: postComments.createdAt,
+      reports: postComments.reports,
+      reasons: sql<string[]>`coalesce((select array_agg(distinct r.reason) from vexilo_comment_report r where r.comment_id = ${postComments.id}), '{}')`,
+      moderation: postComments.moderation,
+      authorId: users.id,
+      authorName: users.name,
+      authorImage: users.image,
+      postName: savedFlags.name,
+      postImage: savedFlags.image,
+      postSlug: savedFlags.slug,
+      postAuthor: sql<string>`(select name from ${users} u2 where u2.id = ${savedFlags.userId})`,
+      replyingTo: sql<string | null>`(select body from ${postComments} p2 where p2.id = ${postComments.parentId})`,
+    })
+    .from(postComments)
+    .innerJoin(users, eq(users.id, postComments.userId))
+    .innerJoin(savedFlags, eq(savedFlags.id, postComments.postId))
+    .where(where)
+    .orderBy(view === 'reported' ? desc(postComments.reports) : desc(postComments.createdAt), desc(postComments.createdAt))
+    .limit(100);
+  return rows.map((row) => ({
+    id: row.id,
+    body: row.body,
+    status: row.status,
+    createdAt: row.createdAt,
+    reports: row.reports,
+    reasons: row.reasons,
+    moderation: row.moderation,
+    author: { id: row.authorId, username: row.authorName, image: row.authorImage },
+    post: { name: row.postName, image: row.postImage, path: row.postSlug ? postPath(row.postAuthor, row.postSlug) : '#' },
+    replyingTo: row.replyingTo,
+  }));
+}
+
+/** Puts a comment up (or keeps it up, clearing its reports). */
+export async function approveComment(id: string): Promise<{ success: true } | Fail> {
+  const reviewer = await admin();
+  if (!reviewer) return fail('Admins only.');
+  if (!uuid.safeParse(id).success) return fail('That comment doesn’t exist.');
+  const moved = await moveStatus(id, ['held', 'rejected', 'removed', 'published'], 'published', { reviewer, clearReports: true });
+  if (!moved) return fail('That comment can’t be put back.');
+  if (moved.was !== 'published') {
+    const [context] = await db
+      .select({
+        postAuthorId: savedFlags.userId,
+        replyToUserId: sql<string | null>`(select user_id from ${postComments} p where p.id = ${moved.parent_id}::uuid)`,
+      })
+      .from(savedFlags)
+      .where(eq(savedFlags.id, moved.post_id));
+    if (context) await notifyPublished({ postId: moved.post_id, userId: moved.user_id, postAuthorId: context.postAuthorId, replyToUserId: context.replyToUserId });
+  }
+  return { success: true };
+}
+
+/** Takes a comment down for good, from the queue. */
+export async function removeComment(id: string): Promise<{ success: true } | Fail> {
+  const reviewer = await admin();
+  if (!reviewer) return fail('Admins only.');
+  if (!uuid.safeParse(id).success) return fail('That comment doesn’t exist.');
+  const moved = await moveStatus(id, ['held', 'published', 'rejected'], 'removed', { reviewer, clearReports: true });
+  if (!moved) return fail('That comment is already gone.');
+  if (moved.was === 'published') await withdrawNotifications(moved);
+  return { success: true };
+}
+
+/** drizzle's neon-http and node-postgres drivers return execute() results differently. */
+function rowsOf<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[];
+  return ((result as { rows?: T[] }).rows ?? []) as T[];
+}

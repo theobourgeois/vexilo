@@ -3,6 +3,7 @@
 import { getAdminCounts } from '@/actions/flags';
 import { AllFlags } from '@/components/admin/AllFlags';
 import { BrokenImages } from '@/components/admin/BrokenImages';
+import { CommentsAdmin } from '@/components/admin/CommentsAdmin';
 import { ContestsAdmin } from '@/components/admin/ContestsAdmin';
 import { CreateFlags } from '@/components/admin/CreateFlags';
 import { CreatorsAdmin } from '@/components/admin/CreatorsAdmin';
@@ -17,7 +18,7 @@ import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 
-const VIEWS = ['queue', 'reports', 'flags', 'broken', 'creators', 'contests', 'create', 'tools'] as const;
+const VIEWS = ['queue', 'reports', 'comments', 'flags', 'broken', 'creators', 'contests', 'create', 'tools'] as const;
 type AdminView = (typeof VIEWS)[number];
 
 type NavItem = {
@@ -85,6 +86,7 @@ function AdminContent() {
       items: [
         { view: 'queue', label: 'Review queue', count: counts?.pending },
         { view: 'reports', label: 'Reports', count: counts?.reports },
+        { view: 'comments', label: 'Comments', count: counts?.comments },
       ],
     },
     {
@@ -145,6 +147,7 @@ function AdminContent() {
       <main className='flex-1 min-w-0'>
         {view === 'queue' && <ReviewQueue />}
         {view === 'reports' && <ReportsView />}
+        {view === 'comments' && <CommentsAdmin />}
         {view === 'flags' && <AllFlags />}
         {view === 'broken' && <BrokenImages />}
         {view === 'creators' && <CreatorsAdmin />}
