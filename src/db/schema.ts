@@ -416,6 +416,24 @@ export const flagEmblems = createTable(
   }),
 );
 
+/** Emblems a user has favorited in the flag maker, shown newest first. */
+export const emblemFavorites = createTable(
+  'emblem_favorite',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    emblemId: uuid('emblem_id')
+      .notNull()
+      .references(() => flagEmblems.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.emblemId] }),
+    index('emblem_favorite_user_idx').on(table.userId, table.createdAt.desc()),
+  ],
+);
+
 /**
  * Each SVG flag split into its field and objects, as a ready-made flag maker design for remixes.
  * `image` and `sourceHash` are what the parts were cut from, so a changed image is cut again;

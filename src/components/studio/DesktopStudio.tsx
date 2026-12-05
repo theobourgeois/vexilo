@@ -54,6 +54,8 @@ type ColorTarget = { x: number; y: number; kind: 'field'; part: FieldPart } | { 
 export function DesktopStudio({
   studio,
   emblems,
+  favoriteEmblemIds,
+  onToggleFavoriteEmblem,
   remix,
   contest,
   gallery,
@@ -62,6 +64,8 @@ export function DesktopStudio({
 }: {
   studio: Studio;
   emblems: StudioEmblem[] | null;
+  favoriteEmblemIds: string[];
+  onToggleFavoriteEmblem: (emblemId: string) => void;
   remix: Remix;
   contest: Contest;
   gallery: Gallery;
@@ -165,7 +169,15 @@ export function DesktopStudio({
               <X className='size-4' />
             </button>
           </div>
-          {panel === 'emblems' && <EmblemsPanel emblems={emblems} onAdd={(emblem) => addEmblem(emblem)} onUpload={(files) => importImages(files)} />}
+          {panel === 'emblems' && (
+            <EmblemsPanel
+              emblems={emblems}
+              favoriteIds={favoriteEmblemIds}
+              onToggleFavorite={onToggleFavoriteEmblem}
+              onAdd={(emblem) => addEmblem(emblem)}
+              onUpload={(files) => importImages(files)}
+            />
+          )}
           {panel === 'layout' && <LayoutPanel studio={studio} />}
           {panel === 'colors' && <ColoursPanel studio={studio} />}
           {panel === 'layers' && <LayersPanel studio={studio} onOpenField={() => setPanel('layout')} />}

@@ -16,6 +16,7 @@ import {
   EyeSlash,
   Folder,
   GroupIcon,
+  Heart,
   Loader2,
   Lock,
   Minus,
@@ -45,6 +46,7 @@ import {
 import { Segmented } from '@/components/ui/segmented';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+import { orderFavoriteEmblems } from '@/lib/emblem-favorites';
 import { EMBLEM_CATEGORIES, emblemSearchScore, mixEmblemCategories } from '@/lib/emblem-search';
 import type { EdgeStyle, FlagOutline, StudioDesign, StudioDivision, StudioField, StudioGroup, StudioLayer } from '@/lib/studio-design';
 import { clipBaseIndex, clipsBelow, clipTargets, partLabel } from './clip';
@@ -87,12 +89,16 @@ function tileTone(colors: string[]) {
 
 export function EmblemsPanel({
   emblems,
+  favoriteIds = [],
+  onToggleFavorite,
   onAdd,
   onUpload,
   columns = 3,
 }: {
   /** Null while the library is still loading. */
   emblems: StudioEmblem[] | null;
+  favoriteIds?: string[];
+  onToggleFavorite?: (emblemId: string) => void;
   onAdd: (emblem: StudioEmblem) => void;
   onUpload?: (files: File[]) => void;
   columns?: number;
@@ -103,7 +109,15 @@ export function EmblemsPanel({
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const moreRef = React.useRef<HTMLDivElement>(null);
   const q = query.trim().toLowerCase();
+  const favoriteSet = React.useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const favoriteCount = React.useMemo(
+    () => (emblems ? emblems.reduce((n, e) => n + (favoriteSet.has(e.id) ? 1 : 0), 0) : favoriteIds.length),
+    [emblems, favoriteSet, favoriteIds.length],
+  );
   const matches = React.useMemo(() => {
+    if (category === 'favorites') {
+      return orderFavoriteEmblems(emblems ?? [], favoriteIds, q);
+    }
     const ranked = (emblems ?? [])
       .filter((e) => category === 'all' || e.category === category)
       .map((e) => ({ emblem: e, score: emblemSearchScore(e, q) }))
@@ -111,7 +125,7 @@ export function EmblemsPanel({
       .sort((a, b) => b.score - a.score || (b.emblem.rank ?? 0) - (a.emblem.rank ?? 0) || b.emblem.copies - a.emblem.copies)
       .map((e) => e.emblem);
     return category === 'all' && !q ? mixEmblemCategories(ranked) : ranked;
-  }, [emblems, category, q]);
+  }, [emblems, favoriteIds, category, q]);
   const shown = matches.slice(0, visible);
   const hasMore = matches.length > shown.length;
 
@@ -138,7 +152,7 @@ export function EmblemsPanel({
         <input
           value={query}
           onChange={(e) => { setQuery(e.target.value); resetResults(); }}
-          placeholder={emblems ? `Search ${emblems.length} emblems` : 'Search emblems'}
+          placeholder={category === 'favorites' ? 'Search favorite emblems' : emblems ? `Search ${emblems.length} emblems` : 'Search emblems'}
           className='min-w-0 flex-1 bg-transparent text-[13.5px] text-foreground outline-none placeholder:text-muted-foreground'
         />
         {query && (
@@ -148,7 +162,40 @@ export function EmblemsPanel({
         )}
       </label>
       <div className='-mx-1 flex shrink-0 gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]'>
-        {CATEGORIES.map(([key, label]) => (
+        <button
+          type='button'
+          onClick={() => { setCategory('all'); resetResults(); }}
+          aria-pressed={category === 'all'}
+          className={cn(
+            'h-7 shrink-0 cursor-pointer rounded-full px-3 text-[12.5px] shadow-[inset_0_0_0_1px_var(--border)] transition-colors',
+            category === 'all' ? 'bg-foreground text-background shadow-none' : 'text-subtle hover:text-foreground',
+          )}
+        >
+          All
+        </button>
+        {onToggleFavorite && (
+          <button
+            type='button'
+            onClick={() => { setCategory('favorites'); resetResults(); }}
+            aria-pressed={category === 'favorites'}
+            className={cn(
+              'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12.5px] shadow-[inset_0_0_0_1px_var(--border)] transition-colors',
+              category === 'favorites' ? 'bg-foreground text-background shadow-none' : 'text-subtle hover:text-foreground',
+            )}
+          >
+            <Heart
+              weight={category === 'favorites' || favoriteCount > 0 ? 'fill' : 'bold'}
+              className={cn('size-3', category !== 'favorites' && favoriteCount > 0 && 'text-main')}
+            />
+            Favorites
+            {favoriteCount > 0 && (
+              <span className={cn('tabular-nums text-[11.5px]', category === 'favorites' ? 'opacity-75' : 'text-muted-foreground')}>
+                {favoriteCount}
+              </span>
+            )}
+          </button>
+        )}
+        {CATEGORIES.slice(1).map(([key, label]) => (
           <button
             key={key}
             type='button'
@@ -183,26 +230,53 @@ export function EmblemsPanel({
               />
             </label>
           )}
-          {shown.map((emblem) => (
-            <button
-              key={emblem.id}
-              type='button'
-              title={[emblem.name.replace(/^the /, ''), emblem.credit].filter(Boolean).join(' · ')}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData(EMBLEM_MIME, emblem.id);
-                e.dataTransfer.effectAllowed = 'copy';
-              }}
-              onClick={() => onAdd(emblem)}
-              className={cn(
-                'group relative aspect-square min-w-0 cursor-pointer rounded-[12px] outline-none transition-shadow hover:shadow-[inset_0_0_0_2px_var(--main)] focus-visible:shadow-[inset_0_0_0_2px_var(--main)] active:scale-[0.97]',
-                tileTone(emblem.colors),
-              )}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element -- CDN cutouts */}
-              <img src={emblem.src} alt='' loading='lazy' draggable={false} className='absolute inset-0 m-auto max-h-[64%] max-w-[64%] object-contain transition-transform group-hover:scale-105' />
-            </button>
-          ))}
+          {shown.map((emblem) => {
+            const label = emblem.name.replace(/^the /, '');
+            const isFav = favoriteSet.has(emblem.id);
+            return (
+              <div key={emblem.id} className='group relative aspect-square min-w-0'>
+                <button
+                  type='button'
+                  title={[label, emblem.credit].filter(Boolean).join(' · ')}
+                  aria-label={label ? `Add ${label}` : 'Add emblem'}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(EMBLEM_MIME, emblem.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onClick={() => onAdd(emblem)}
+                  className={cn(
+                    'relative block size-full cursor-pointer rounded-[12px] outline-none transition-shadow hover:shadow-[inset_0_0_0_2px_var(--main)] focus-visible:shadow-[inset_0_0_0_2px_var(--main)] active:scale-[0.97]',
+                    tileTone(emblem.colors),
+                  )}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element -- CDN cutouts */}
+                  <img src={emblem.src} alt='' loading='lazy' draggable={false} className='absolute inset-0 m-auto max-h-[64%] max-w-[64%] object-contain transition-transform group-hover:scale-105' />
+                </button>
+                {onToggleFavorite && (
+                  <button
+                    type='button'
+                    draggable={false}
+                    aria-pressed={isFav}
+                    aria-label={isFav ? `Remove ${label || 'emblem'} from favorites` : `Favorite ${label || 'emblem'}`}
+                    title={isFav ? 'Remove from favorites' : 'Favorite'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFavorite(emblem.id);
+                    }}
+                    className={cn(
+                      'absolute right-1 top-1 z-10 grid size-6 cursor-pointer place-items-center rounded-full bg-surface/85 shadow-[0_1px_3px_rgb(0_0_0/0.18),inset_0_0_0_1px_var(--border)] backdrop-blur-[2px] outline-none transition-[opacity,transform,color] hover:scale-110 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring active:scale-95',
+                      isFav
+                        ? 'text-main opacity-100'
+                        : 'text-subtle opacity-75 hover:text-main [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100',
+                    )}
+                  >
+                    <Heart weight={isFav ? 'fill' : 'bold'} className='size-3.5' />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
         {hasMore && <div ref={moreRef} className='h-px' aria-hidden='true' />}
         <span role='status' className='sr-only'>{shown.length} of {matches.length} emblems</span>
@@ -211,7 +285,19 @@ export function EmblemsPanel({
             <Loader2 className='size-5 animate-spin' aria-label='Loading emblems' />
           </div>
         ) : (
-          matches.length === 0 && <p className='py-10 text-center text-[13px] text-muted-foreground'>No emblems found</p>
+          matches.length === 0 && (
+            category === 'favorites' && !q ? (
+              <div className='flex flex-col items-center gap-1.5 px-4 py-10 text-center text-muted-foreground'>
+                <Heart className='size-5 opacity-60' />
+                <p className='text-[13px] font-medium text-subtle'>No favorite emblems yet</p>
+                <p className='text-[12px] leading-relaxed'>Tap the heart on any emblem to keep it handy here.</p>
+              </div>
+            ) : (
+              <p className='py-10 text-center text-[13px] text-muted-foreground'>
+                {category === 'favorites' ? 'No favorite emblems found' : 'No emblems found'}
+              </p>
+            )
+          )
         )}
         {!hasMore && shown.some((e) => e.credit) && (
           <p className='pt-4 text-center text-[11.5px] leading-relaxed text-muted-foreground'>
