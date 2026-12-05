@@ -15,6 +15,7 @@ import { migrateDesign } from './field';
 import { MobileStudio } from './MobileStudio';
 import { newDesign, type RemixSource, type StudioDoc, type StudioEmblem } from './model';
 import { buildRemixDesign } from './remix';
+import { useFavoriteEmblems } from './use-favorite-emblems';
 import { useStudio } from './use-studio';
 
 const draftKey = (remixId: string | null, contestSlug: string | null, savedId: string | null) =>
@@ -94,6 +95,7 @@ export default function Studio({
   const router = useRouter();
   const session = useSession();
   const emblems = useEmblemLibrary();
+  const { favoriteIds: favoriteEmblemIds, toggleFavorite: toggleFavoriteEmblem } = useFavoriteEmblems();
   // A remix brings the emblems its design uses, so it can be edited before the library arrives.
   const vectorEmblems = React.useMemo(
     () => new Set([...(emblems ?? []), ...(remix?.placements.map((p) => p.emblem) ?? [])].filter((e) => e.vector).map((e) => e.id)),
@@ -300,9 +302,10 @@ export default function Studio({
     );
   }
   const startOverProps = { onStartOver: changed ? startOver : undefined, startOverLabel: savedId ? 'Revert' : undefined };
+  const favoriteProps = { favoriteEmblemIds, onToggleFavoriteEmblem: toggleFavoriteEmblem };
   return mobile ? (
-    <MobileStudio studio={studio} emblems={emblems} remix={remixLink} contest={contest} gallery={gallery} {...startOverProps} />
+    <MobileStudio studio={studio} emblems={emblems} remix={remixLink} contest={contest} gallery={gallery} {...favoriteProps} {...startOverProps} />
   ) : (
-    <DesktopStudio studio={studio} emblems={emblems} remix={remixLink} contest={contest} gallery={gallery} {...startOverProps} />
+    <DesktopStudio studio={studio} emblems={emblems} remix={remixLink} contest={contest} gallery={gallery} {...favoriteProps} {...startOverProps} />
   );
 }

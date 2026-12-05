@@ -130,6 +130,8 @@ function Action({ label, active, children, ...props }: { label: string; active?:
 export function MobileStudio({
   studio,
   emblems,
+  favoriteEmblemIds,
+  onToggleFavoriteEmblem,
   remix,
   contest,
   gallery,
@@ -138,6 +140,8 @@ export function MobileStudio({
 }: {
   studio: Studio;
   emblems: StudioEmblem[] | null;
+  favoriteEmblemIds: string[];
+  onToggleFavoriteEmblem: (emblemId: string) => void;
   remix: Remix;
   contest: Contest;
   gallery: Gallery;
@@ -330,6 +334,8 @@ export function MobileStudio({
         {panel === 'emblems' && (
           <EmblemsPanel
             emblems={emblems}
+            favoriteIds={favoriteEmblemIds}
+            onToggleFavorite={onToggleFavoriteEmblem}
             columns={4}
             onAdd={(emblem) => {
               actions.addEmblem(emblem);
